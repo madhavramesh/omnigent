@@ -39,6 +39,7 @@ from omnigent.native.native_coding_agents import (
 from omnigent.native.permission_modes import APPROVAL_SKIPPING_PERMISSION_MODES
 from omnigent.planes.api import (
     DELEGATED_ROLE_SESSION_PATH,
+    PLANE_API_HEADER,
     PLANE_API_VERSION,
     ROLE_SESSION_PATH,
     RoleSessionRequest,
@@ -950,6 +951,58 @@ async def test_role_defaults_are_independent(
     assert with_project_defaults(overrides, {}) == overrides
 
 
+@pytest.mark.parametrize(
+    ("mode", "harness", "expected"),
+    [
+        ("plan", "claude-native", {"permission_mode": "plan"}),
+        (None, "claude-native", {}),
+        ("default", None, {"permission_mode": {"project": "default"}}),
+    ],
+)
+async def test_project_permission_mode_on_legacy_receiver(
+    mode: str | None, harness: str | None, expected: dict[str, Any]
+) -> None:
+    from pydantic import ValidationError
+
+    sent = []
+
+    async def legacy_receiver(request: httpx.Request) -> httpx.Response:
+        fields = json.loads(request.content)["fields"]
+        sent.append(fields)
+        try:
+            ProjectSessionCreateRequest(permission_mode=fields.get("permission_mode"))
+        except ValidationError:
+            return httpx.Response(
+                422,
+                headers={PLANE_API_HEADER: PLANE_API_VERSION},
+                json={"code": "invalid", "message": "Invalid role session settings"},
+            )
+        return httpx.Response(200, json={"session_id": "started", "joined": False})
+
+    placement = {"agent_id": IDENTITY_AGENT_ID}
+    if harness:
+        placement["harness_override"] = harness
+    body = RoleSessionRequest(
+        workspace_id=0,
+        project_id="a" * 32,
+        identity_id="b" * 32,
+        start_key="start",
+        user_id=ALICE,
+        title="Reviewer",
+        fields={**placement, "permission_mode": mode, "inherits_project_mode": mode is not None},
+    )
+    async with HttpRoleSessions(
+        token="role-test-token", transport=httpx.MockTransport(legacy_receiver)
+    ) as plane:
+        if mode == "default":
+            with pytest.raises(OmnigentError, match="Invalid role session settings") as refused:
+                await plane.create(body)
+            assert refused.value.code == ErrorCode.INVALID_INPUT
+        else:
+            assert (await plane.create(body)).session_id == "started"
+    assert sent == [{**placement, **expected}]
+
+
 async def test_project_permission_mode_applies_only_to_new_inherited_starts(
     client_for: Any, db_uri: str
 ) -> None:
@@ -990,9 +1043,6 @@ async def test_project_permission_mode_applies_only_to_new_inherited_starts(
         headers=HEADERS,
     )
     assert refused.status_code == 400 and "unavailable" in refused.text
-    # The old HTTP receiver validates the wire value directly as a string.
-    from pydantic import ValidationError
-
     _use_role_form(client, "http")
     sent_modes = []
 
@@ -1001,9 +1051,7 @@ async def test_project_permission_mode_applies_only_to_new_inherited_starts(
 
     client._transport.app.state.role_sessions._client.event_hooks["request"].append(record_mode)
     next_start = await _start(client, project_id, identity_id)
-    assert sent_modes == [{"project": "default"}]
-    with pytest.raises(ValidationError, match="permission_mode"):
-        ProjectSessionCreateRequest(permission_mode=sent_modes[0])
+    assert sent_modes == ["default"]
     replacement = conversations.get_conversation(next_start.json()["session_id"])
     assert replacement and replacement.terminal_launch_args == ["--permission-mode", "default"]
     mismatch = {"harness": "codex-native"}
@@ -4333,14 +4381,20 @@ async def test_a_role_whose_agent_spec_wont_load_still_lists_and_saves(
 
 
 @pytest.mark.parametrize(
-    ("role_mode", "expected"), [(None, "ask-for-approval"), ("default", "approve-for-me")]
+    ("project_mode", "role_mode", "expected"),
+    [
+        ("ask-for-approval", None, "ask-for-approval"),
+        ("ask-for-approval", "default", "approve-for-me"),
+        ("default", None, None),
+    ],
 )
 async def test_codex_role_keeps_legacy_project_review_unless_explicit(
     client_for: Any,
     db_uri: str,
     monkeypatch: pytest.MonkeyPatch,
+    project_mode: str,
     role_mode: str | None,
-    expected: str,
+    expected: str | None,
 ) -> None:
     from omnigent.db.utils import builtin_agent_id
     from omnigent.native.permission_modes import PERMISSION_LAUNCH_ARGS
@@ -4349,9 +4403,7 @@ async def test_codex_role_keeps_legacy_project_review_unless_explicit(
     monkeypatch.setitem(AGENT_SPECS, agent_id, (CODEX_NATIVE_AGENT_NAME, "harness: codex-native"))
     client = client_for("factory")
     project_id, identity_id = await _project_with_identity(client, db_uri, factory_on=True)
-    SqlAlchemyProjectStore(db_uri).update(
-        project_id, user_id=ALICE, config={"permission_mode": "ask-for-approval"}
-    )
+    _use_role_form(client, "http")
     SqlAlchemyProjectIdentityStore(db_uri).update_identity(
         project_id,
         identity_id,
@@ -4359,9 +4411,15 @@ async def test_codex_role_keeps_legacy_project_review_unless_explicit(
         agent_id=agent_id,
         session_overrides={"permission_mode": role_mode} if role_mode else {},
     )
+    SqlAlchemyProjectStore(db_uri).update(
+        project_id, user_id=ALICE, config={"permission_mode": project_mode}
+    )
     read = await client.get(f"/v1/projects/{project_id}/identities/{identity_id}", headers=HEADERS)
     assert read.json()["saved_permission_mode"] == role_mode
     started = await _start(client, project_id, identity_id)
+    if expected is None:
+        assert started.status_code == 400 and "unavailable" in started.text
+        return
     assert started.status_code == 200, started.text
     session = SqlAlchemyConversationStore(db_uri).get_conversation(started.json()["session_id"])
     assert (
