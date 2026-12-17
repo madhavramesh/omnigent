@@ -2,6 +2,7 @@
 // composer prefills (host, workspace, agent, worktree and base branch, and a model
 // and effort for native harnesses), shown with the project's last start applied.
 
+import { useQueryClient } from "@tanstack/react-query";
 import { ChevronDownIcon } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -30,6 +31,7 @@ import { useAgentModelChoices } from "@/hooks/useAgentModelChoices";
 import { useStableCallback } from "@/hooks/useStableCallback";
 import { useHosts } from "@/hooks/useHosts";
 import { selectableSessionAgents } from "@/lib/agentGrouping";
+import { factoryKeys } from "@/lib/factoryApi";
 import { isFeatureEnabled, sandboxOptionLabel } from "@/lib/capabilities";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { readAlwaysUseWorktree } from "@/lib/worktreeDefaultPreferences";
@@ -115,6 +117,7 @@ export function ProjectSettingsDialog({
         : null,
     [open, projectId, stored],
   );
+  const queryClient = useQueryClient();
   const updateConfig = useUpdateProjectConfig();
   const hosts = useHosts();
   // Pin the stored default agent into discovery so an already-configured
@@ -231,14 +234,29 @@ export function ProjectSettingsDialog({
     setPlacementChanged(false);
   }, [open, stored, loadFailed, launch]);
 
+  // Agent picker groups, mirroring the composer's split (native harness CLIs vs
+  // SDK / bundle agents). The picker takes both lists and a selection.
+  // Same resolver as the composer's picker (selectableSessionAgents): the two
+  // surfaces must offer the SAME set, or a project could pin a default the
+  // composer refuses to show — and then silently substitutes another for.
+  const agentList = useMemo(() => selectableSessionAgents(agents ?? []), [agents]);
+  const launchAgentMissing =
+    launch?.agentId != null &&
+    agents !== undefined &&
+    !agentsArePlaceholder &&
+    !agentList.some((agent) => agent.id === launch.agentId);
+  const launchAgentGone = launchAgentMissing && agentId === launch?.agentId;
   const seeded = projectConfigWithLaunch(stored ?? {}, launch);
+  // Once the missing agent falls back, its stored model and effort are the untouched values.
+  const agentDefaults = launchAgentMissing ? stored : seeded;
   const launchEdited =
     placementChanged ||
     useWorktree !== (seeded.use_worktree ?? readAlwaysUseWorktree()) ||
     baseBranch !== (seeded.base_branch ?? "") ||
-    agentId !== (seeded.agent_id ?? null) ||
-    model !== (seeded.model ?? NONE) ||
-    effort !== (seeded.effort || NONE);
+    (!launchAgentGone &&
+      (agentId !== (agentDefaults?.agent_id ?? null) ||
+        model !== (agentDefaults?.model ?? NONE) ||
+        effort !== (agentDefaults?.effort || NONE)));
   const modeEdited = permissionMode !== (stored?.permission_mode ?? NONE);
   const closeForLead = useStableCallback(() => {
     // The switch saves separately. Keep any edits made before or during the Lead start.
@@ -305,7 +323,7 @@ export function ProjectSettingsDialog({
     if (supportsEffortDefault && effortValue !== NONE) config.effort = effortValue;
     else if (!agentUnresolved) delete config.effort;
 
-    if (factoryEnabled && !launchAgentGone) {
+    if (factoryEnabled) {
       // Editing just the role default must not adopt a recent session's host or agent.
       if (modeEdited && !launchEdited) config = { ...stored };
       if (permissionMode === NONE) delete config.permission_mode;
@@ -330,7 +348,10 @@ export function ProjectSettingsDialog({
     updateConfig.mutate(
       { id: projectId, name: projectName, config },
       {
-        onSuccess: () => {
+        onSuccess: (project) => {
+          if (factoryEnabled && (modeEdited || config.agent_id !== stored?.agent_id)) {
+            void queryClient.invalidateQueries({ queryKey: factoryKeys.identities(project.id) });
+          }
           // The saved settings replace the last start, even when they match the
           // settings it was recorded against.
           if (projectId !== null) clearProjectLaunchDefaults(projectId);
@@ -355,12 +376,6 @@ export function ProjectSettingsDialog({
   const browsableHostId =
     hostId !== NONE && hostId !== SANDBOX_HOST_CHOICE && !storedHostMissing ? hostId : null;
 
-  // Agent picker groups, mirroring the composer's split (native harness CLIs vs
-  // SDK / bundle agents). The picker takes both lists and a selection.
-  // Same resolver as the composer's picker (selectableSessionAgents): the two
-  // surfaces must offer the SAME set, or a project could pin a default the
-  // composer refuses to show — and then silently substitutes another for.
-  const agentList = useMemo(() => selectableSessionAgents(agents ?? []), [agents]);
   const harnessEntries = useMemo(() => agentList.filter(isNativeCodingAgent), [agentList]);
   const agentEntries = useMemo(() => agentList.filter((a) => !isNativeCodingAgent(a)), [agentList]);
   const selectedAgent = agentList.find((a) => a.id === agentId) ?? null;
@@ -373,14 +388,6 @@ export function ProjectSettingsDialog({
   const modeUnavailable =
     permissionMode !== NONE && !permissionModes.some(({ value }) => value === permissionMode);
   const agentLabel = selectedAgent ? selectedAgent.display_name : "No default";
-  // Like the composer, fall back to the stored agent when the last start's agent
-  // no longer exists, while the field still holds it.
-  const launchAgentGone =
-    launch?.agentId != null &&
-    agentId === launch.agentId &&
-    agents !== undefined &&
-    !agentsArePlaceholder &&
-    selectedAgent === null;
   useEffect(() => {
     if (!launchAgentGone) return;
     setAgentId(stored?.agent_id ?? null);

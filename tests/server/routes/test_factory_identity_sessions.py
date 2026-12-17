@@ -968,9 +968,9 @@ async def test_project_permission_mode_applies_only_to_new_inherited_starts(
 
     assert (await save("bypassPermissions")).status_code == 400
     assert (await save("read-only")).status_code == 400
-    assert (await save("plan")).status_code == 200
+    assert (await save("auto")).status_code == 200
     view = (await client.get(role, headers=HEADERS)).json()
-    assert view["saved_permission_mode"] is None and view["effective_permission_mode"] == "plan"
+    assert view["saved_permission_mode"] is None and view["effective_permission_mode"] == "auto"
     started = await _start(client, project_id, identity_id)
     assert started.status_code == 200, started.text
     assert (await save("default")).status_code == 200
@@ -1000,7 +1000,7 @@ async def test_project_permission_mode_applies_only_to_new_inherited_starts(
     explicit = {**mismatch, "permission_mode": "read-only"}
     saved = await client.patch(role, json={"session_overrides": explicit}, headers=HEADERS)
     assert saved.status_code == 200, saved.text
-    assert (await save("auto")).status_code == 200
+    assert (await save("plan")).status_code == 200
     assert (await client.get(role, headers=HEADERS)).json()["session_overrides"] == explicit
 
 

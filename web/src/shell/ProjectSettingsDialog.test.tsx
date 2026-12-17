@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
+import { factoryKeys } from "@/lib/factoryApi";
 import { ProjectSettingsDialog } from "./ProjectSettingsDialog";
 import {
   getProject,
@@ -113,7 +114,7 @@ const createMock = vi.mocked(createProject);
 
 function renderDialog(projectId: string | null = "p_1") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  const result = render(
     <QueryClientProvider client={client}>
       <TooltipProvider>
         <ProjectSettingsDialog
@@ -125,6 +126,7 @@ function renderDialog(projectId: string | null = "p_1") {
       </TooltipProvider>
     </QueryClientProvider>,
   );
+  return { ...result, client };
 }
 
 function chooseHost(name: string) {
@@ -1009,6 +1011,40 @@ describe("ProjectSettingsDialog", () => {
     );
     expect(updateMock).not.toHaveBeenCalled();
   });
+
+  it.each(["ag_gone", "ag_1"])(
+    "saves only the mode when the last agent is gone and the stored agent is %s",
+    async (agentId) => {
+      factoryEnabledMock.value = true;
+      const config = { agent_id: agentId, harness: "codex-native", permission_mode: "read-only" };
+      getProjectMock.mockResolvedValue({ id: "p_1", name: "Work", config });
+      writeProjectLaunchDefaults(
+        "p_1",
+        {
+          agentId: "ag_gone",
+          hostId: "h2",
+          workspace: "/other",
+          harnessOptions: { model: "recent" },
+        },
+        config,
+      );
+      const { client } = renderDialog();
+      const identities = factoryKeys.identities("p_1");
+      client.setQueryData(identities, []);
+
+      const field = "project-settings-permission-mode";
+      expect(await screen.findByTestId(field)).toHaveTextContent("Read Only");
+      await pickSelectOption(field, "Ask for approval");
+      fireEvent.click(screen.getByTestId("project-settings-save"));
+      await waitFor(() =>
+        expect(updateMock).toHaveBeenCalledWith("p_1", {
+          ...config,
+          permission_mode: "ask-for-approval",
+        }),
+      );
+      await waitFor(() => expect(client.getQueryState(identities)?.isInvalidated).toBe(true));
+    },
+  );
 
   it("keeps the stored agent when the last start's agent no longer exists", async () => {
     getProjectMock.mockResolvedValue({ id: "p_1", name: "Work", config: { agent_id: "ag_1" } });
