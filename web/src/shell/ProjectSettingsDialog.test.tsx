@@ -865,12 +865,12 @@ describe("ProjectSettingsDialog", () => {
       },
       saved: { agent_id: "ag_codex" },
     },
-  ])("drops the effort default when the default agent $label", async ({ change, saved }) => {
+  ])("drops effort and hidden mode when the agent $label", async ({ change, saved }) => {
     availableAgentsMock.mockReturnValue({ data: [claudeAgent(), codexAgent()] });
     getProjectMock.mockResolvedValue({
       id: "p_1",
       name: "Work",
-      config: { agent_id: "ag_claude", effort: "max" },
+      config: { agent_id: "ag_claude", effort: "max", permission_mode: "plan" },
     });
     renderDialog();
     await waitFor(() =>
@@ -1010,6 +1010,32 @@ describe("ProjectSettingsDialog", () => {
       "Choose a working directory on the selected host.",
     );
     expect(updateMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps the project mode with its stored agent on an untouched save", async () => {
+    factoryEnabledMock.value = true;
+    availableAgentsMock.mockReturnValue({ data: [claudeAgent(), codexAgent()] });
+    const config = { agent_id: "ag_claude", permission_mode: "plan" };
+    getProjectMock.mockResolvedValue({ id: "p_1", name: "Work", config });
+    writeProjectLaunchDefaults("p_1", { agentId: "ag_codex" }, config);
+    renderDialog();
+    expect(await screen.findByTestId("project-settings-permission-mode")).toHaveTextContent("Plan");
+    fireEvent.click(screen.getByTestId("project-settings-save"));
+    await waitFor(() => expect(updateMock).toHaveBeenCalledWith("p_1", config));
+  });
+
+  it("requires repair before saving a known incompatible mode", async () => {
+    factoryEnabledMock.value = true;
+    const config = { harness: "codex-native", permission_mode: "plan" };
+    getProjectMock.mockResolvedValue({ id: "p_1", name: "Work", config });
+    renderDialog();
+    expect(await screen.findByText(/clear it before saving/)).toBeVisible();
+    expect(screen.getByTestId("project-settings-save")).toBeDisabled();
+    await pickSelectOption("project-settings-permission-mode", "Agent / harness default");
+    fireEvent.click(screen.getByTestId("project-settings-save"));
+    await waitFor(() =>
+      expect(updateMock).toHaveBeenCalledWith("p_1", { harness: "codex-native" }),
+    );
   });
 
   it.each(["ag_gone", "ag_1"])(

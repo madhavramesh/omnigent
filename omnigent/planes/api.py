@@ -3,7 +3,7 @@
 from datetime import date
 from typing import Any, Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 
 from omnigent.stores.conversation_store import DeliveryClaim
 
@@ -181,6 +181,27 @@ class RoleSessionRequest(BaseModel):
     caller_slice_keyed: bool = False
     started_by: str | None = None
     starter_authority: RoleSessionAuthority | None = None
+
+    @field_serializer("fields")
+    def _encode_project_mode(self, fields: dict[str, Any]) -> dict[str, Any]:
+        # Older receivers require a string here. They must refuse an inherited mode
+        # rather than interpret a manual project default as automatic review.
+        if not fields.get("inherits_project_mode"):
+            return fields
+        encoded = dict(fields)
+        del encoded["inherits_project_mode"]
+        encoded["permission_mode"] = {"project": fields["permission_mode"]}
+        return encoded
+
+    @field_validator("fields")
+    @classmethod
+    def _decode_project_mode(cls, fields: dict[str, Any]) -> dict[str, Any]:
+        mode = fields.get("permission_mode")
+        if isinstance(mode, dict) and set(mode) == {"project"}:
+            if not isinstance(mode["project"], str):
+                raise ValueError("Invalid project permission mode")
+            return {**fields, "permission_mode": mode["project"], "inherits_project_mode": True}
+        return fields
 
 
 class RoleSessionReply(BaseModel):

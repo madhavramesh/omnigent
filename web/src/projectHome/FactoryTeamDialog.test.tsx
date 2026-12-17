@@ -626,7 +626,7 @@ describe("a role's session settings", () => {
         expect(dialog).toHaveTextContent("Set by owner: Agent, Permission mode, Workspace.");
       } else {
         expect(dialog).toHaveTextContent("Set by owner: Agent, Workspace.");
-        expect(dialog).toHaveTextContent("Saved: approve-for-me");
+        expect(dialog).toHaveTextContent("Saved: Approve for me");
         expect(dialog).toHaveTextContent("Only the project owner can change this.");
       }
       if (redacted) {
@@ -1122,6 +1122,44 @@ describe("a role's session settings", () => {
       agent_id: agentId,
       session_overrides: { permission_mode: mode },
     });
+  });
+
+  it("distinguishes an unresolved project agent from an incompatible role harness", async () => {
+    serve({ owned: true, projectConfig: { agent_id: "unknown", permission_mode: "read-only" } });
+    const dialog = renderSettings(null, {});
+    expect(await within(dialog).findByText(/Read Only .*harness unresolved/)).toBeVisible();
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+  });
+
+  it("resolves a native agent name before deciding whether a project mode is compatible", async () => {
+    serve({
+      owned: true,
+      projectConfig: { agent_id: "ag_cursor", permission_mode: "plan" },
+      override: (_, path) =>
+        path === "/v1/agents"
+          ? [200, { data: [{ id: "ag_cursor", name: "cursor-native-ui", harness: "unknown" }] }]
+          : undefined,
+    });
+    const dialog = renderSettings(null, {});
+    expect(await within(dialog).findByText("Inherited from project settings · Plan")).toBeVisible();
+    expect(await optionsOf(dialog, "Permission mode")).toContain("Project / agent default");
+  });
+
+  it("keeps the override when switching to a harness that cannot inherit", async () => {
+    serve({
+      owned: true,
+      identities: [LEAD, PLACED],
+      projectConfig: { agent_id: "ag_codex", permission_mode: "read-only" },
+    });
+    renderHome();
+    const dialog = await openTeam();
+    pick(dialog, "Designer");
+    await pickOption(dialog, "Agent", "Cursor");
+    expect(await optionsOf(dialog, "Permission mode")).not.toContain("Project / agent default");
+    expect(within(dialog).getByText("Role override · Unavailable")).toBeVisible();
+    expect(within(dialog).getByRole("button", { name: "Save" })).toBeDisabled();
+    await pickOption(dialog, "Agent", "Codex");
+    expect(within(dialog).getByText("Role override · Approve for me")).toBeVisible();
   });
 
   it("keeps session settings read-only while discovery is incomplete", async () => {

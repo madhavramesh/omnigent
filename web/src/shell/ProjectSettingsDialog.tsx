@@ -42,7 +42,7 @@ import {
   factoryRuntimeConfigIssue,
   type FactoryRuntimeConfigIssue,
 } from "@/lib/factoryRuntimeConfig";
-import { isNativeCodingAgent } from "@/lib/nativeCodingAgents";
+import { isNativeCodingAgent, nativeCodingAgentForAvailableAgent } from "@/lib/nativeCodingAgents";
 import type { ProjectConfig } from "@/lib/projectsApi";
 import {
   clearProjectLaunchDefaults,
@@ -110,13 +110,19 @@ export function ProjectSettingsDialog({
   const loadFailed = projectId !== null && isError;
   // The project's last start fills the fields, as it does the composer, until
   // the stored settings are edited after it; saving makes it the stored settings.
-  const launch = useMemo(
-    () =>
-      open && projectId !== null && stored !== undefined
-        ? readProjectLaunchDefaults(projectId, stored)
-        : null,
-    [open, projectId, stored],
-  );
+  const launch = useMemo(() => {
+    if (!open || projectId === null || stored === undefined) return null;
+    const recent = readProjectLaunchDefaults(projectId, stored);
+    // Keep an agent-specific policy paired with the agent the owner selected.
+    if (
+      stored.permission_mode &&
+      !stored.harness &&
+      recent?.agentId &&
+      recent.agentId !== stored.agent_id
+    )
+      return null;
+    return recent;
+  }, [open, projectId, stored]);
   const queryClient = useQueryClient();
   const updateConfig = useUpdateProjectConfig();
   const hosts = useHosts();
@@ -234,11 +240,7 @@ export function ProjectSettingsDialog({
     setPlacementChanged(false);
   }, [open, stored, loadFailed, launch]);
 
-  // Agent picker groups, mirroring the composer's split (native harness CLIs vs
-  // SDK / bundle agents). The picker takes both lists and a selection.
-  // Same resolver as the composer's picker (selectableSessionAgents): the two
-  // surfaces must offer the SAME set, or a project could pin a default the
-  // composer refuses to show — and then silently substitutes another for.
+  // Use the composer's resolver so both pickers offer the same agents.
   const agentList = useMemo(() => selectableSessionAgents(agents ?? []), [agents]);
   const launchAgentMissing =
     launch?.agentId != null &&
@@ -269,10 +271,7 @@ export function ProjectSettingsDialog({
     e.preventDefault();
     // Guard against submitting a blank draft seeded from a failed load, which
     // the server would read as "clear the stored defaults".
-    if (loadFailed) return;
-    // A last-start agent that no longer exists saves as the stored agent, even
-    // before the fallback effect below has re-rendered the field.
-    const savedAgentId = launchAgentGone ? (stored?.agent_id ?? null) : agentId;
+    if (loadFailed || modeBlocked) return;
     // Preserve keys owned by other dialogs and replace only this form's fields,
     // starting from what the fields were filled in with when saving that agent,
     // so an agent still resolving keeps its own model and effort (agentUnresolved).
@@ -323,12 +322,10 @@ export function ProjectSettingsDialog({
     if (supportsEffortDefault && effortValue !== NONE) config.effort = effortValue;
     else if (!agentUnresolved) delete config.effort;
 
-    if (factoryEnabled) {
-      // Editing just the role default must not adopt a recent session's host or agent.
-      if (modeEdited && !launchEdited) config = { ...stored };
-      if (permissionMode === NONE) delete config.permission_mode;
-      else if (!modeUnavailable) config.permission_mode = permissionMode;
-    }
+    if (keepStoredLaunch) config = { ...stored };
+    // An agent change can reset the mode even when the team controls are hidden.
+    if (permissionMode === NONE) delete config.permission_mode;
+    else config.permission_mode = permissionMode;
     const runtimeChanged = factoryRuntimeConfigChanged(stored ?? {}, config);
     const workspaceChangedHosts =
       factoryEnabled &&
@@ -379,14 +376,21 @@ export function ProjectSettingsDialog({
   const harnessEntries = useMemo(() => agentList.filter(isNativeCodingAgent), [agentList]);
   const agentEntries = useMemo(() => agentList.filter((a) => !isNativeCodingAgent(a)), [agentList]);
   const selectedAgent = agentList.find((a) => a.id === agentId) ?? null;
-  const defaultAgent =
-    launch && !launchEdited
-      ? agentList.find((agent) => agent.id === stored?.agent_id)
-      : selectedAgent;
-  const defaultHarness = stored?.harness || defaultAgent?.harness;
+  // A mode-only save targets the stored launch, including when offering the first mode.
+  const keepStoredLaunch = !launchEdited && modeEdited;
+  const savedAgentId = keepStoredLaunch || launchAgentGone ? (stored?.agent_id ?? null) : agentId;
+  const firstMode = !launchEdited && permissionMode === NONE && !modeEdited;
+  const defaultAgent = agentList.find(
+    (agent) => agent.id === (firstMode ? stored?.agent_id : savedAgentId),
+  );
+  const defaultHarness =
+    stored?.harness ||
+    nativeCodingAgentForAvailableAgent(defaultAgent)?.harness ||
+    defaultAgent?.harness;
   const permissionModes = identityPermissionModes(defaultHarness);
   const modeUnavailable =
     permissionMode !== NONE && !permissionModes.some(({ value }) => value === permissionMode);
+  const modeBlocked = factoryEnabled && modeUnavailable && (!!defaultHarness || !savedAgentId);
   const agentLabel = selectedAgent ? selectedAgent.display_name : "No default";
   useEffect(() => {
     if (!launchAgentGone) return;
@@ -691,8 +695,8 @@ export function ProjectSettingsDialog({
               label="Default permission mode"
               htmlFor="project-settings-permission-mode"
               hint={
-                modeUnavailable
-                  ? "The saved mode is unavailable. Choose another mode or clear it before starting roles."
+                modeBlocked
+                  ? "The saved mode is unavailable. Choose another mode or clear it before saving."
                   : "New role sessions inherit this unless the role sets its own mode. Leave unset to use the agent or harness default."
               }
             >
@@ -826,7 +830,7 @@ export function ProjectSettingsDialog({
               type="submit"
               data-testid="project-settings-save"
               loading={updateConfig.isPending}
-              disabled={isLoading || loadFailed || factoryPending}
+              disabled={isLoading || loadFailed || factoryPending || modeBlocked}
             >
               Save
             </Button>

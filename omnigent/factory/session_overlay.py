@@ -59,7 +59,7 @@ def _invalid(message: str) -> OmnigentError:
     return OmnigentError(message, code=ErrorCode.INVALID_INPUT)
 
 
-def validate_project_mode(harness: str | None, mode: object) -> None:
+def validate_project_mode(harness: str | None, mode: object, *, at_launch: bool = False) -> None:
     """Require an explicit approval-preserving mode, including after a harness change."""
     if not isinstance(mode, str):
         raise _invalid("Project permission_mode must be a string or null")
@@ -68,10 +68,15 @@ def validate_project_mode(harness: str | None, mode: object) -> None:
     # An agent-only default gets its concrete harness from the spec at launch.
     # Empty flags could turn a manual default into a different harness's automatic reviewer.
     choices = (
-        (PERMISSION_LAUNCH_ARGS.get(harness, {}),) if harness else PERMISSION_LAUNCH_ARGS.values()
+        (PERMISSION_LAUNCH_ARGS.get(harness or "", {}),)
+        if harness or at_launch
+        else PERMISSION_LAUNCH_ARGS.values()
     )
     if not any(modes.get(mode) for modes in choices):
-        raise _invalid(f"Permission mode {mode!r} is unavailable for {harness or 'this agent'}")
+        raise _invalid(
+            f"Permission mode {mode!r} is unavailable for {harness or 'this agent'}. "
+            "Choose a compatible permission mode in project or role settings."
+        )
 
 
 def project_mode_harness(
@@ -92,11 +97,7 @@ def inherited_permission_view(
 ) -> dict[str, Any]:
     """Show the inherited choice separately from the saved role override."""
     mode = config.get("permission_mode")
-    if (
-        mode is None
-        or "permission_mode" in overrides
-        or not (config.get("harness") or config.get("agent_id"))
-    ):
+    if mode is None or "permission_mode" in overrides:
         return {}
     try:
         harness = project_mode_harness(config, overrides, agent_id)
@@ -130,10 +131,6 @@ def with_project_defaults(
     if managed:
         config = {key: value for key, value in config.items() if key not in _PLACEMENT_KEYS}
     merged = {**config, **overrides}
-    if "permission_mode" not in overrides and not (
-        config.get("agent_id") or config.get("harness")
-    ):
-        merged.pop("permission_mode", None)
     if merged.get("host_id") == SANDBOX_HOST_CHOICE:
         del merged["host_id"]
     if merged.get("host_id") is None and "use_worktree" not in overrides:

@@ -657,6 +657,7 @@ function NewMemberForm({
   const [instructions, setInstructions] = useState("");
   const [overrides, setOverrides] = useState<SessionOverrides>({});
   const [agentId, setAgentId] = useState<string | null>(null);
+  const [modeConflict, setModeConflict] = useState(false);
   const submittedOverrides = normalizedOverrides(overrides);
   const tooLarge = instructionsTooLong(instructions);
   const create = useMutation({
@@ -677,7 +678,7 @@ function NewMemberForm({
   });
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!create.isPending && name.trim() && !tooLarge) create.mutate();
+    if (!create.isPending && name.trim() && !tooLarge && !modeConflict) create.mutate();
   }
   return (
     <form onSubmit={submit} className="flex flex-col gap-3">
@@ -710,6 +711,7 @@ function NewMemberForm({
           overrides={overrides}
           agentId={agentId}
           onAgentChange={setAgentId}
+          onModeConflict={setModeConflict}
           agentSelectionSupported={agentSelectionSupported}
           onChange={setOverrides}
           owner={owner}
@@ -724,7 +726,7 @@ function NewMemberForm({
           type="submit"
           size="sm"
           loading={create.isPending}
-          disabled={!name.trim() || tooLarge}
+          disabled={!name.trim() || tooLarge || modeConflict}
         >
           Add member
         </Button>
@@ -970,6 +972,7 @@ function IdentityPane({
   const [instructions, setInstructions] = useState(identity.instructions);
   const [overrides, setOverrides] = useState<SessionOverrides>(identity.session_overrides);
   const [agentId, setAgentId] = useState(identityAgentId(identity));
+  const [modeConflict, setModeConflict] = useState(false);
   const [baseline, setBaseline] = useState(identity);
   if (identity !== baseline) {
     if (name.trim() === baseline.name) setName(identity.name);
@@ -993,9 +996,12 @@ function IdentityPane({
   if (!sameOverrides(submittedOverrides, normalizedOverrides(identity.session_overrides)))
     edit.session_overrides = submittedOverrides;
   const blockedSettings =
-    edit.session_overrides !== undefined &&
-    typeof overrides.permission_mode === "string" &&
-    APPROVAL_SKIPPING_MODES.has(overrides.permission_mode);
+    (access.owner &&
+      modeConflict &&
+      (edit.agent_id !== undefined || edit.session_overrides !== undefined)) ||
+    (edit.session_overrides !== undefined &&
+      typeof overrides.permission_mode === "string" &&
+      APPROVAL_SKIPPING_MODES.has(overrides.permission_mode));
   const tooLarge = instructionsTooLong(instructions);
   // The agent the role itself was given — the copy of the project's default,
   // whose id the role derives — is no choice at all, so it reads as the
@@ -1127,6 +1133,7 @@ function IdentityPane({
                 ? identity
                 : undefined
             }
+            onModeConflict={setModeConflict}
             onAgentChange={(next) => {
               setAgentId(next);
               setSaved(null);

@@ -948,7 +948,6 @@ async def test_role_defaults_are_independent(
     fields = identity_create_fields(with_project_defaults(overrides, config), explicit=set())
     assert fields == {"harness_override": harness, "permission_mode": mode}
     assert with_project_defaults(overrides, {}) == overrides
-    assert with_project_defaults(overrides, {"permission_mode": "plan"}) == overrides
 
 
 async def test_project_permission_mode_applies_only_to_new_inherited_starts(
@@ -991,7 +990,20 @@ async def test_project_permission_mode_applies_only_to_new_inherited_starts(
         headers=HEADERS,
     )
     assert refused.status_code == 400 and "unavailable" in refused.text
+    # The old HTTP receiver validates the wire value directly as a string.
+    from pydantic import ValidationError
+
+    _use_role_form(client, "http")
+    sent_modes = []
+
+    async def record_mode(request: httpx.Request) -> None:
+        sent_modes.append(json.loads(request.content)["fields"]["permission_mode"])
+
+    client._transport.app.state.role_sessions._client.event_hooks["request"].append(record_mode)
     next_start = await _start(client, project_id, identity_id)
+    assert sent_modes == [{"project": "default"}]
+    with pytest.raises(ValidationError, match="permission_mode"):
+        ProjectSessionCreateRequest(permission_mode=sent_modes[0])
     replacement = conversations.get_conversation(next_start.json()["session_id"])
     assert replacement and replacement.terminal_launch_args == ["--permission-mode", "default"]
     mismatch = {"harness": "codex-native"}
@@ -4262,6 +4274,100 @@ async def test_an_identity_session_takes_no_mode_from_whoever_starts_it(
     conversations.update_conversation(running_session.id, archived=True)
     # With its saved mode, the next start runs in that one.
     assert await start() == (["--permission-mode", "acceptEdits"], "/work/reviewer")
+
+
+async def test_a_manager_reads_each_roles_saved_permission_mode(
+    client_for: Any, db_uri: str
+) -> None:
+    client = client_for("factory")
+    project_id, identity_id = await _project_with_identity(client, db_uri, factory_on=True)
+    SqlAlchemyProjectIdentityStore(db_uri).update_identity(
+        project_id,
+        identity_id,
+        actor_user_id=ALICE,
+        agent_id=NATIVE_AGENT_ID,
+        session_overrides={"workspace": "/work/reviewer", "permission_mode": "acceptEdits"},
+    )
+    _share(db_uri, project_id, LEVEL_MANAGE)
+
+    read = await client.get(f"/v1/projects/{project_id}/identities/{identity_id}", headers=AS_BOB)
+    assert read.status_code == 200, read.text
+    body = read.json()
+    assert body["saved_permission_mode"] == "acceptEdits"
+    # The overlay a Manager sees still omits the owner-only mode.
+    assert "permission_mode" not in body["session_overrides"]
+
+
+async def test_a_role_whose_agent_spec_wont_load_still_lists_and_saves(
+    client_for: Any, db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = client_for("factory")
+    project_id, identity_id = await _project_with_identity(client, db_uri, factory_on=True)
+    original_load_spec = AgentCache.load_spec
+
+    def load_spec(self: AgentCache, agent_id: str, *args: Any, **kwargs: Any) -> Any:
+        if agent_id == IDENTITY_AGENT_ID:
+            raise OmnigentError("policy handler was removed", code=ErrorCode.INVALID_INPUT)
+        return original_load_spec(self, agent_id, *args, **kwargs)
+
+    monkeypatch.setattr(AgentCache, "load_spec", load_spec)
+    SqlAlchemyProjectIdentityStore(db_uri).update_identity(
+        project_id,
+        identity_id,
+        actor_user_id=ALICE,
+        session_overrides={"workspace": "/work/reviewer", "permission_mode": "read-only"},
+    )
+    listed = await client.get(f"/v1/projects/{project_id}/identities", headers=HEADERS)
+    assert listed.status_code == 200, listed.text
+    [role] = [item for item in listed.json()["data"] if item["id"] == identity_id]
+    assert role["saved_permission_mode"] == "read-only"
+
+    # The write commits before its response is built, so the response must still succeed.
+    saved = await client.patch(
+        f"/v1/projects/{project_id}/identities/{identity_id}",
+        json={"session_overrides": {"workspace": "/work/reviewer"}},
+        headers=HEADERS,
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["session_overrides"] == {"workspace": "/work/reviewer"}
+
+
+@pytest.mark.parametrize(
+    ("role_mode", "expected"), [(None, "ask-for-approval"), ("default", "approve-for-me")]
+)
+async def test_codex_role_keeps_legacy_project_review_unless_explicit(
+    client_for: Any,
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+    role_mode: str | None,
+    expected: str,
+) -> None:
+    from omnigent.db.utils import builtin_agent_id
+    from omnigent.native.permission_modes import PERMISSION_LAUNCH_ARGS
+
+    agent_id = builtin_agent_id(CODEX_NATIVE_AGENT_NAME)
+    monkeypatch.setitem(AGENT_SPECS, agent_id, (CODEX_NATIVE_AGENT_NAME, "harness: codex-native"))
+    client = client_for("factory")
+    project_id, identity_id = await _project_with_identity(client, db_uri, factory_on=True)
+    SqlAlchemyProjectStore(db_uri).update(
+        project_id, user_id=ALICE, config={"permission_mode": "ask-for-approval"}
+    )
+    SqlAlchemyProjectIdentityStore(db_uri).update_identity(
+        project_id,
+        identity_id,
+        actor_user_id=ALICE,
+        agent_id=agent_id,
+        session_overrides={"permission_mode": role_mode} if role_mode else {},
+    )
+    read = await client.get(f"/v1/projects/{project_id}/identities/{identity_id}", headers=HEADERS)
+    assert read.json()["saved_permission_mode"] == role_mode
+    started = await _start(client, project_id, identity_id)
+    assert started.status_code == 200, started.text
+    session = SqlAlchemyConversationStore(db_uri).get_conversation(started.json()["session_id"])
+    assert (
+        session
+        and session.terminal_launch_args == PERMISSION_LAUNCH_ARGS["codex-native"][expected]
+    )
 
 
 async def _project_without_agents(

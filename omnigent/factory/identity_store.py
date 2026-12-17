@@ -283,9 +283,7 @@ def _check_inherited_mode(
     if "permission_mode" in overrides:
         return
     config = project.config if isinstance(project, Project) else decode_config(project.config)
-    if config.get("permission_mode") is not None and (
-        config.get("harness") or config.get("agent_id")
-    ):
+    if config.get("permission_mode") is not None:
         validate_project_mode(
             project_mode_harness(config, overrides, agent_id), config["permission_mode"]
         )
