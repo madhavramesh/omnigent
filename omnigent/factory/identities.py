@@ -464,6 +464,7 @@ def identity_view(
     settings: Mapping[str, Any],
     router_id: str | None,
     *,
+    config: Mapping[str, Any],
     owner: bool,
 ) -> dict[str, Any]:
     """An identity as the API shows it; ``instructions`` are its project-specific ones.
@@ -476,6 +477,8 @@ def identity_view(
         names the protected keys that are set, so the board can show that the owner set
         them.
     """
+    from omnigent.factory.session_overlay import inherited_permission_view
+
     retired = retired_identities(settings).get(identity.id)
     owner_set = set(identity.session_overrides) & OWNER_ONLY_OVERRIDE_KEYS
     if identity.agent_id is not None:
@@ -493,6 +496,7 @@ def identity_view(
             if owner or key not in OWNER_ONLY_OVERRIDE_KEYS | {"agent_id"}
         },
         "owner_set": sorted(owner_set),
+        **inherited_permission_view(config, identity.session_overrides, identity.agent_id),
         **({"agent_id": identity.agent_id} if owner else {}),
         "active_session_id": None if retired else identity.active_session_id,
         "created_by_session_id": identity.created_by_session_id,
@@ -518,6 +522,7 @@ def _view(
             identity,
             factory_settings(project.config),
             router_identity(factory, project),
+            config=project.config,
             owner=caller.is_owner,
         ),
         "agent_is_role_copy": agent_is_role_copy(project, identity),
@@ -552,6 +557,7 @@ def list_identities(
                     item,
                     settings,
                     router_id,
+                    config=project.config,
                     owner=caller.is_owner,
                 ),
                 "agent_is_role_copy": agent_is_role_copy(project, item),

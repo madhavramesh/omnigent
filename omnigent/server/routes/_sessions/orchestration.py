@@ -14523,6 +14523,7 @@ async def _create_session_from_existing_agent(
             project_id=role_session.project_id,
             project_identity_id=role_session.identity_id,
             project=getattr(request.state, "role_project", None),
+            inherits_project_mode=role_session.fields.get("inherits_project_mode", False),
         )
     body = project_resolution.body
     launch_project = project_resolution.project
@@ -15077,6 +15078,10 @@ async def _create_session_from_existing_agent(
         labels=body.labels,
         host_registry=getattr(request.app.state, "host_registry", None),
     )
+    if project_resolution.inherits_project_mode:
+        from omnigent.factory.session_overlay import validate_project_mode
+
+        validate_project_mode(selected_harness, body.permission_mode)
     # Checked before a worktree exists, so a refused mode leaves nothing behind.
     permission_launch_args: list[str] | None = None
     if body.permission_mode is not None:

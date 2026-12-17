@@ -26,7 +26,11 @@ from omnigent.db.envelope import EnvelopeCipherUnavailableError, EnvelopeDecodeE
 from omnigent.entities import Project
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.project_settings import factory_enabled, project_config_view
-from omnigent.factory.session_overlay import auto_compact_window_value
+from omnigent.factory.session_overlay import (
+    auto_compact_window_value,
+    project_mode_harness,
+    validate_project_mode,
+)
 from omnigent.server.auth import AuthProvider
 from omnigent.server.routes._auth_helpers import require_user
 from omnigent.server.routes._session_create_validation import (
@@ -166,13 +170,19 @@ async def _shared_page(
     return [shared_project_response(project, level) for project, level in shared], cursor
 
 
-def _check_auto_compact_window(config: Mapping[str, Any] | None) -> None:
-    """Refuse a saved project ``auto_compact_window`` the identity override would refuse.
-
-    :raises OmnigentError: ``INVALID_INPUT`` for a value outside the allowed range.
-    """
-    if config is not None and "auto_compact_window" in config:
+def _check_role_defaults(config: Mapping[str, Any] | None) -> None:
+    if config is None:
+        return
+    if "auto_compact_window" in config:
         auto_compact_window_value(config["auto_compact_window"])
+    if config.get("permission_mode") is not None:
+        harness = project_mode_harness(config, {})
+        validate_project_mode(harness, config["permission_mode"])
+        if not harness and not config.get("agent_id"):
+            raise OmnigentError(
+                "Choose a default harness before setting a permission mode",
+                code=ErrorCode.INVALID_INPUT,
+            )
 
 
 def create_projects_router(
@@ -229,7 +239,7 @@ def create_projects_router(
         """
         user_id = require_user(request, auth_provider)
         await _require_private_source(request, user_id)
-        _check_auto_compact_window(body.config)
+        _check_role_defaults(body.config)
         if body.factory_enabled:
             await _validate_factory_runtime(request, user_id, body.config)
         project = await asyncio.to_thread(
@@ -376,7 +386,7 @@ def create_projects_router(
         user_id = require_user(request, auth_provider)
         await _require_private_source(request, user_id)
         expected_runtime_config: dict[str, Any] | None = None
-        _check_auto_compact_window(body.config)
+        _check_role_defaults(body.config)
         if body.config is not None:
             factory_enabled_for = getattr(request.app.state, "factory_enabled_for", None)
             if callable(factory_enabled_for) and factory_enabled_for(user_id):

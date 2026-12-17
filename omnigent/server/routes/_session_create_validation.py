@@ -51,6 +51,7 @@ class ProjectCreateResolution:
     project_identity_active_session_id: str | None = None
     project: Project | None = None
     factory_active: bool | None = None
+    inherits_project_mode: bool = False
     # Server-set labels, applied after the create's reserved-label check.
     launch_labels: dict[str, str] = dataclass_field(default_factory=dict)
 
@@ -183,6 +184,7 @@ async def resolve_project_session_create(
         updates["sandbox_provider"] = saved_provider
     # Kept out of the request's labels, which the create's reserved-label check reads.
     launch_labels = identity_launch_label_updates(updates.pop("labels", None))
+    inherits_project_mode = updates.pop("inherits_project_mode", False)
     resolved_data = body.model_dump()
     resolved_data.update(updates)
     # Re-validate project hints because config is intentionally stored as
@@ -217,6 +219,7 @@ async def resolve_project_session_create(
         project=project,
         factory_active=factory_active,
         launch_labels=launch_labels,
+        inherits_project_mode=inherits_project_mode,
     )
 
 

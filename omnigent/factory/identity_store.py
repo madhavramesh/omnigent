@@ -53,7 +53,11 @@ from omnigent.entities import Project
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.redaction import log_stored_redactions, scan_text
 from omnigent.factory.session_ids import UUID_SESSION_IDS, SessionIdCodec, public_session_id
-from omnigent.factory.session_overlay import auto_compact_window_value
+from omnigent.factory.session_overlay import (
+    auto_compact_window_value,
+    project_mode_harness,
+    validate_project_mode,
+)
 from omnigent.factory.ticket_store import DELETE_BATCH, Page, parse_id
 from omnigent.native.permission_modes import APPROVAL_SKIPPING_PERMISSION_MODES
 from omnigent.stores.project_store import FACTORY_CONFIG_KEY
@@ -271,6 +275,20 @@ def _serialized_overrides(overrides: Mapping[str, Any]) -> str | None:
     if len(stored.encode("utf-8")) > SESSION_OVERRIDES_MAX_BYTES:
         raise _invalid(f"session overrides exceed {SESSION_OVERRIDES_MAX_BYTES} bytes")
     return stored
+
+
+def _check_inherited_mode(
+    project: SqlProject | Project, overrides: Mapping[str, Any], agent_id: str | None
+) -> None:
+    if "permission_mode" in overrides:
+        return
+    config = project.config if isinstance(project, Project) else decode_config(project.config)
+    if config.get("permission_mode") is not None and (
+        config.get("harness") or config.get("agent_id")
+    ):
+        validate_project_mode(
+            project_mode_harness(config, overrides, agent_id), config["permission_mode"]
+        )
 
 
 def _owner_only_changes(before: str | None, after: str | None) -> list[str]:
@@ -683,6 +701,7 @@ class SqlAlchemyProjectIdentityStore:
             + (["agent_id"] if chosen_agent is not None else []),
             "set",
         )
+        _check_inherited_mode(project, _stored_overrides(stored_overrides), chosen_agent)
         names = self._other_names(session, project.id, exclude_id=None)
         if len(names) >= IDENTITY_MAX_COUNT:
             raise _invalid(
@@ -1168,6 +1187,7 @@ class SqlAlchemyProjectIdentityStore:
                 row.agent_id = _agent_reference(agent_id)
             elif stored_claim is not None and row.agent_id is None:
                 row.agent_id = stored_claim
+            changed: list[str] = []
             if session_overrides is not None:
                 next_overrides = stored_overrides
                 if by_agent or project.user_id != actor_user_id:
@@ -1177,14 +1197,17 @@ class SqlAlchemyProjectIdentityStore:
                         if key in OWNER_ONLY_OVERRIDE_KEYS and key not in session_overrides
                     }
                     next_overrides = _serialized_overrides({**kept, **session_overrides})
-                _require_owner_in_person(
-                    project,
-                    actor_user_id,
-                    by_agent,
-                    _owner_only_changes(row.session_overrides, next_overrides),
-                    "change",
-                )
+                changed = _owner_only_changes(row.session_overrides, next_overrides)
+                _require_owner_in_person(project, actor_user_id, by_agent, changed, "change")
                 row.session_overrides = next_overrides
+            if (
+                row.agent_id != previous.agent_id
+                or "harness" in changed
+                or "permission_mode" in changed
+            ):
+                _check_inherited_mode(
+                    project, _stored_overrides(row.session_overrides), row.agent_id
+                )
             row.updated_at = now_epoch()
             flush_envelope_rows(session)
             return _identity(row, self._session_ids)

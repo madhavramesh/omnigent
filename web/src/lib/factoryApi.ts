@@ -1501,6 +1501,8 @@ export interface ProjectIdentity {
    * agent is always a choice.
    */
   agent_is_role_copy?: boolean;
+  /** Inherited project choice, null for an incompatible harness. */
+  project_permission_mode?: string | null;
   /** The role's own saved permission mode; null when it inherits one. */
   saved_permission_mode?: string | null;
   /** Resolved for the next launch. Older servers omit these fields. */

@@ -599,6 +599,35 @@ describe("ProjectSettingsDialog", () => {
       harness: "claude-native",
     });
 
+  it("saves only an explicitly chosen role mode and leaves cancellation local", async () => {
+    factoryEnabledMock.value = true;
+    availableAgentsMock.mockReturnValue({ data: [claudeAgent()] });
+    const config = { agent_id: "ag_claude", harness: "codex-native" };
+    writeProjectLaunchDefaults("p_1", { hostId: "h2", workspace: "/other" }, config);
+    getProjectMock.mockResolvedValue({ id: "p_1", name: "Work", config });
+    const field = "project-settings-permission-mode";
+    const first = renderDialog();
+    expect(await screen.findByTestId(field)).toHaveTextContent("Agent / harness default");
+    fireEvent.pointerDown(screen.getByTestId(field), { button: 0, pointerType: "mouse" });
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "Agent / harness default",
+      "Read Only",
+      "Ask for approval",
+      "Approve for me",
+    ]);
+    fireEvent.click(screen.getByRole("option", { name: "Read Only" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(updateMock).not.toHaveBeenCalled();
+    first.unmount();
+    renderDialog();
+    await screen.findByTestId(field);
+    await pickSelectOption(field, "Read Only");
+    fireEvent.click(screen.getByTestId("project-settings-save"));
+    await waitFor(() =>
+      expect(updateMock).toHaveBeenCalledWith("p_1", { ...config, permission_mode: "read-only" }),
+    );
+  });
+
   it("offers a model default only when the default agent has a model choice", async () => {
     availableAgentsMock.mockReturnValue({ data: [pickerAgent(), claudeAgent()] });
     getProjectMock.mockResolvedValue({

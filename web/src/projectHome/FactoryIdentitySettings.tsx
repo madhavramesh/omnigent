@@ -130,6 +130,7 @@ const INHERIT = "__inherit__";
 type IdentityPermissionView = Pick<
   ProjectIdentity,
   | "saved_permission_mode"
+  | "project_permission_mode"
   | "effective_harness"
   | "effective_permission_mode"
   | "available_permission_modes"
@@ -202,9 +203,7 @@ export function IdentitySessionSettings({
           )}
         </div>
       )}
-      {!owner && permission && permissionShown && (
-        <PermissionReadOnly saved={permission.saved_permission_mode ?? null} />
-      )}
+      {!owner && permission && permissionShown && <PermissionReadOnly permission={permission} />}
       <div className="grid gap-3 sm:grid-cols-2">
         <TextSetting
           label="Model"
@@ -349,11 +348,16 @@ function SwitchSetting({
 }
 
 /** A non-owner's read-only view of a role's saved permission mode. */
-function PermissionReadOnly({ saved }: { saved: string | null }) {
+function PermissionReadOnly({ permission }: { permission: IdentityPermissionView }) {
+  const saved = permission.saved_permission_mode;
   return (
     <div className="flex flex-col gap-1 text-muted-foreground">
       <p className="font-medium text-foreground">Permission mode</p>
       <p>Saved: {saved ?? "inherited"}</p>
+      {!saved && permission.project_permission_mode && (
+        <p>Inherited from project settings · {permission.project_permission_mode}</p>
+      )}
+      {permission.project_permission_mode === null && <p>Effective permission mode unavailable</p>}
       <p>Only the project owner can change this.</p>
     </div>
   );
@@ -401,8 +405,13 @@ function OwnerSettings({
     ({ value }) => permission?.available_permission_modes?.includes(value) ?? true,
   );
   const mode = typeof overrides.permission_mode === "string" ? overrides.permission_mode : "";
-  const needsExplicitMode = harness === "cursor-native" || harness === "devin-native";
+  const projectMode =
+    projectConfig?.harness || projectConfig?.agent_id ? projectConfig?.permission_mode : undefined;
+  const inherited = modes.find(({ value }) => value === projectMode);
+  const needsExplicitMode =
+    !projectMode && (harness === "cursor-native" || harness === "devin-native");
   const displayedMode = harness === "codex-native" && mode === "default" ? "approve-for-me" : mode;
+  const explicit = modes.find(({ value }) => value === displayedMode);
   const modeOptions = needsExplicitMode
     ? modes
     : [{ value: INHERIT, label: "Project / agent default" }, ...modes];
@@ -446,7 +455,8 @@ function OwnerSettings({
     const comparableMode =
       nextHarness === "codex-native" && mode === "default" ? "approve-for-me" : mode;
     if (!offered.some((option) => option.value === comparableMode)) {
-      const needsMode = nextHarness === "cursor-native" || nextHarness === "devin-native";
+      const needsMode =
+        !projectMode && (nextHarness === "cursor-native" || nextHarness === "devin-native");
       changed = withOverride(changed, "permission_mode", needsMode ? offered[0]?.value : "");
     }
     onChange(changed);
@@ -472,6 +482,35 @@ function OwnerSettings({
           options={modeOptions}
         />
       </div>
+      {resolved && (
+        <div className="text-muted-foreground">
+          {harness && (
+            <p>
+              Harness · {harness} (
+              {overrides.harness
+                ? "role override"
+                : projectConfig?.harness
+                  ? "inherited from project"
+                  : "from agent"}
+              )
+            </p>
+          )}
+          {mode ? (
+            <p>Role override · {explicit?.label ?? "Unavailable"}</p>
+          ) : projectMode ? (
+            inherited ? (
+              <p>Inherited from project settings · {inherited.label}</p>
+            ) : (
+              <p role="alert">
+                The project’s permission mode is unavailable for this harness. Choose a role
+                override before starting a new session.
+              </p>
+            )
+          ) : (
+            <p>Inherits the agent or harness default.</p>
+          )}
+        </div>
+      )}
       {!agentSelectionSupported && (
         <p className="text-muted-foreground">Agent selection is unavailable on this server.</p>
       )}

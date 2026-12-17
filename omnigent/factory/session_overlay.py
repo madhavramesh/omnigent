@@ -13,8 +13,14 @@ import uuid
 from collections.abc import Collection, Mapping
 from typing import Any
 
+from omnigent.db.utils import builtin_agent_id
 from omnigent.errors import ErrorCode, OmnigentError
-from omnigent.native.permission_modes import APPROVAL_SKIPPING_PERMISSION_MODES
+from omnigent.native.native_coding_agents import NATIVE_CODING_AGENTS
+from omnigent.native.permission_modes import (
+    APPROVAL_SKIPPING_PERMISSION_MODES,
+    PERMISSION_LAUNCH_ARGS,
+)
+from omnigent.server.launch_resolver import resolve_launch_harness
 from omnigent.stores.conversation_store import (
     AUTO_COMPACT_WINDOW_LABEL_KEY,
     AUTO_COMPACT_WINDOW_MAX,
@@ -22,6 +28,10 @@ from omnigent.stores.conversation_store import (
     PROJECT_IDENTITY_LABEL_KEY,
     auto_compact_window_label_value,
 )
+
+_BUILTIN_HARNESSES = {
+    builtin_agent_id(agent.agent_name): agent.harness for agent in NATIVE_CODING_AGENTS
+}
 
 # Token count a role session auto-compacts at unless its identity or project sets one.
 AUTO_COMPACT_WINDOW_DEFAULT = 250_000
@@ -49,6 +59,56 @@ def _invalid(message: str) -> OmnigentError:
     return OmnigentError(message, code=ErrorCode.INVALID_INPUT)
 
 
+def validate_project_mode(harness: str | None, mode: object) -> None:
+    """Require an explicit approval-preserving mode, including after a harness change."""
+    if not isinstance(mode, str):
+        raise _invalid("Project permission_mode must be a string or null")
+    if mode in APPROVAL_SKIPPING_PERMISSION_MODES:
+        raise _invalid("A project can't use a permission mode that skips approval")
+    # An agent-only default gets its concrete harness from the spec at launch.
+    # Empty flags could turn a manual default into a different harness's automatic reviewer.
+    choices = (
+        (PERMISSION_LAUNCH_ARGS.get(harness, {}),) if harness else PERMISSION_LAUNCH_ARGS.values()
+    )
+    if not any(modes.get(mode) for modes in choices):
+        raise _invalid(f"Permission mode {mode!r} is unavailable for {harness or 'this agent'}")
+
+
+def project_mode_harness(
+    config: Mapping[str, Any], overrides: Mapping[str, Any], agent_id: str | None = None
+) -> str | None:
+    """Resolve configured harnesses and built-ins without reading an agent or its bundle."""
+    harness = overrides.get("harness") or config.get("harness")
+    if harness is not None and not isinstance(harness, str):
+        raise _invalid("A role's harness must be a string")
+    selected = agent_id or config.get("agent_id")
+    if not harness and isinstance(selected, str):
+        harness = _BUILTIN_HARNESSES.get(selected)
+    return resolve_launch_harness(None, harness, None)
+
+
+def inherited_permission_view(
+    config: Mapping[str, Any], overrides: Mapping[str, Any], agent_id: str | None
+) -> dict[str, Any]:
+    """Show the inherited choice separately from the saved role override."""
+    mode = config.get("permission_mode")
+    if (
+        mode is None
+        or "permission_mode" in overrides
+        or not (config.get("harness") or config.get("agent_id"))
+    ):
+        return {}
+    try:
+        harness = project_mode_harness(config, overrides, agent_id)
+        validate_project_mode(harness, mode)
+    except OmnigentError:
+        return {"project_permission_mode": None, "effective_permission_mode": None}
+    view = {"project_permission_mode": mode}
+    if harness:
+        view["effective_permission_mode"] = mode
+    return view
+
+
 def uses_sandbox_placement(overrides: Mapping[str, Any], config: Mapping[str, Any]) -> bool:
     """Whether a role's sessions get a new sandbox: the project runs on sandboxes and
     the role names no host of its own."""
@@ -70,6 +130,10 @@ def with_project_defaults(
     if managed:
         config = {key: value for key, value in config.items() if key not in _PLACEMENT_KEYS}
     merged = {**config, **overrides}
+    if "permission_mode" not in overrides and not (
+        config.get("agent_id") or config.get("harness")
+    ):
+        merged.pop("permission_mode", None)
     if merged.get("host_id") == SANDBOX_HOST_CHOICE:
         del merged["host_id"]
     if merged.get("host_id") is None and "use_worktree" not in overrides:

@@ -125,7 +125,7 @@ def _spec_routes_its_own_harness(
 
 
 def resolve_launch_harness(
-    agent: Agent, harness_override: str | None, spec: AgentSpec | None
+    agent: Agent | None, harness_override: str | None, spec: AgentSpec | None
 ) -> str | None:
     """Resolve the merged request, role and project override against the selected spec."""
     from omnigent.harness_aliases import canonicalize_harness
@@ -139,7 +139,7 @@ def resolve_launch_harness(
         spec.executor.config.get("harness") or spec.executor.type != "omnigent"
     ):
         return _spec_harness(spec)
-    native = native_coding_agent_for_agent_name(agent.name)
+    native = native_coding_agent_for_agent_name(agent.name) if agent else None
     if native is not None:
         return native.harness
     return _spec_harness(spec) if spec is not None else None

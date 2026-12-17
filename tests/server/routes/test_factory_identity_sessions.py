@@ -30,6 +30,7 @@ from omnigent.factory.session_overlay import (
     identity_create_fields,
     identity_launch_label_updates,
     identity_session_launch_window,
+    with_project_defaults,
 )
 from omnigent.native.native_coding_agents import (
     CLAUDE_NATIVE_AGENT_NAME,
@@ -929,6 +930,78 @@ async def test_overrides_map_onto_create_fields_the_request_left_open(
 ) -> None:
     monkeypatch.setattr("omnigent.factory.session_overlay.uuid.uuid4", lambda: uuid.UUID(int=1))
     assert identity_create_fields(overrides, explicit=explicit) == expected
+
+
+@pytest.mark.parametrize(
+    ("overrides", "harness", "mode"),
+    [
+        ({}, "claude-native", "plan"),
+        ({"harness": "cursor-native"}, "cursor-native", "plan"),
+        ({"permission_mode": "auto"}, "claude-native", "auto"),
+        ({"harness": "codex-native", "permission_mode": "read-only"}, "codex-native", "read-only"),
+    ],
+)
+async def test_role_defaults_are_independent(
+    overrides: dict[str, str], harness: str, mode: str
+) -> None:
+    config = {"harness": "claude-native", "permission_mode": "plan"}
+    fields = identity_create_fields(with_project_defaults(overrides, config), explicit=set())
+    assert fields == {"harness_override": harness, "permission_mode": mode}
+    assert with_project_defaults(overrides, {}) == overrides
+    assert with_project_defaults(overrides, {"permission_mode": "plan"}) == overrides
+
+
+async def test_project_permission_mode_applies_only_to_new_inherited_starts(
+    client_for: Any, db_uri: str
+) -> None:
+    client = client_for("factory")
+    project_id, identity_id = await _project_with_identity(client, db_uri, factory_on=True)
+    project = f"/v1/projects/{project_id}"
+    role = f"{project}/identities/{identity_id}"
+    config = {"agent_id": PROJECT_AGENT_ID, "workspace": "/work/p", "harness": "claude-native"}
+    conversations = SqlAlchemyConversationStore(db_uri)
+
+    async def save(mode: str) -> httpx.Response:
+        return await client.patch(
+            project, json={"config": {**config, "permission_mode": mode}}, headers=HEADERS
+        )
+
+    assert (await save("bypassPermissions")).status_code == 400
+    assert (await save("read-only")).status_code == 400
+    assert (await save("plan")).status_code == 200
+    view = (await client.get(role, headers=HEADERS)).json()
+    assert view["saved_permission_mode"] is None and view["effective_permission_mode"] == "plan"
+    started = await _start(client, project_id, identity_id)
+    assert started.status_code == 200, started.text
+    assert (await save("default")).status_code == 200
+    running = conversations.get_conversation(started.json()["session_id"])
+    assert running and running.terminal_launch_args == [
+        "--permission-mode",
+        view["effective_permission_mode"],
+    ]
+    conversations.update_conversation(running.id, archived=True)
+    # A request can also switch harness after the role and project were saved.
+    refused = await client.post(
+        "/v1/sessions",
+        json={
+            "project_id": project_id,
+            "project_identity_id": identity_id,
+            "harness_override": "codex-native",
+        },
+        headers=HEADERS,
+    )
+    assert refused.status_code == 400 and "unavailable" in refused.text
+    next_start = await _start(client, project_id, identity_id)
+    replacement = conversations.get_conversation(next_start.json()["session_id"])
+    assert replacement and replacement.terminal_launch_args == ["--permission-mode", "default"]
+    mismatch = {"harness": "codex-native"}
+    refused = await client.patch(role, json={"session_overrides": mismatch}, headers=HEADERS)
+    assert refused.status_code == 400
+    explicit = {**mismatch, "permission_mode": "read-only"}
+    saved = await client.patch(role, json={"session_overrides": explicit}, headers=HEADERS)
+    assert saved.status_code == 200, saved.text
+    assert (await save("auto")).status_code == 200
+    assert (await client.get(role, headers=HEADERS)).json()["session_overrides"] == explicit
 
 
 @pytest.mark.parametrize(
@@ -3097,21 +3170,19 @@ async def test_the_lead_starts_without_a_bypass_mode_or_launch_args_and_override
     client_for: Any, db_uri: str
 ) -> None:
     client = client_for("factory")
-    # Project launch flags are refused even when identity overrides omit them.
-    created = await client.post(
-        "/v1/projects",
-        json={
-            "name": "Board",
-            "config": {
-                "agent_id": NATIVE_AGENT_ID,
-                "permission_mode": "bypassPermissions",
-                "terminal_launch_args": ["--dangerously-skip-permissions"],
-            },
-        },
-        headers=HEADERS,
+    config = {"agent_id": NATIVE_AGENT_ID, "permission_mode": "bypassPermissions"}
+    refused = await client.post(
+        "/v1/projects", json={"name": "Board", "config": config}, headers=HEADERS
     )
-    assert created.status_code == 200, created.text
-    project_id = created.json()["id"]
+    assert refused.status_code == 400 and "skips approval" in refused.text
+    # An older project can still have unsafe launch settings.
+    project_id = uuid.uuid4().hex
+    SqlAlchemyProjectStore(db_uri).create(
+        project_id,
+        "Board",
+        ALICE,
+        {**config, "terminal_launch_args": ["--dangerously-skip-permissions"]},
+    )
     SqlAlchemyFactorySettingsStore(db_uri).update(
         project_id, actor_user_id=ALICE, changes={"enabled": True}
     )

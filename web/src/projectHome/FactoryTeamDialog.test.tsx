@@ -1090,9 +1090,12 @@ describe("a role's session settings", () => {
   it("uses the inherited project harness for modes even when the role chooses another agent", async () => {
     serve({
       owned: true,
-      projectConfig: { harness: "codex-native" },
+      projectConfig: { harness: "codex-native", permission_mode: "read-only" },
     });
     const dialog = renderSettings("ag_claude", {});
+    expect(
+      await within(dialog).findByText("Inherited from project settings · Read Only"),
+    ).toBeVisible();
     await waitFor(() =>
       expect(within(dialog).getByRole("combobox", { name: "Permission mode" })).not.toBeDisabled(),
     );
