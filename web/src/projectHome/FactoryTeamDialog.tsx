@@ -658,6 +658,7 @@ function NewMemberForm({
   const [overrides, setOverrides] = useState<SessionOverrides>({});
   const [agentId, setAgentId] = useState<string | null>(null);
   const [modeConflict, setModeConflict] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState<boolean>();
   const submittedOverrides = normalizedOverrides(overrides);
   const tooLarge = instructionsTooLong(instructions);
   const create = useMutation({
@@ -705,7 +706,11 @@ function NewMemberForm({
         onChange={setInstructions}
         readOnly={create.isPending}
       />
-      <AgentAndModel custom={agentId !== null || Object.keys(submittedOverrides).length > 0}>
+      <AgentAndModel
+        custom={agentId !== null || Object.keys(submittedOverrides).length > 0}
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+      >
         <IdentitySessionSettings
           projectId={projectId}
           overrides={overrides}
@@ -883,20 +888,20 @@ function InstructionsField({
 function AgentAndModel({
   custom,
   open,
-  keepMounted = false,
   onOpenChange,
   children,
 }: {
   custom: boolean;
-  open?: boolean;
-  keepMounted?: boolean;
-  onOpenChange?: (open: boolean) => void;
+  open: boolean | undefined;
+  onOpenChange: (open: boolean) => void;
   children: ReactNode;
 }) {
+  // Start discovery on first open and keep validation current while folded.
+  const keepMounted = open !== undefined;
   return (
     <Collapsible
       className="rounded-lg border border-border/60"
-      open={open}
+      open={open ?? false}
       onOpenChange={onOpenChange}
     >
       <CollapsibleTrigger className="group flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-left text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
@@ -965,8 +970,7 @@ function IdentityPane({
   const { mutationKey, busy, canStartWrite } = useIdentityWriteState(projectId, identity.id);
   const canEdit = access.canManage;
   const formId = useId();
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsOpened, setSettingsOpened] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState<boolean>();
   const [placementUnsaved, setPlacementUnsaved] = useState(false);
   const [name, setName] = useState(identity.name);
   const [instructions, setInstructions] = useState(identity.instructions);
@@ -1100,16 +1104,8 @@ function IdentityPane({
           }}
           readOnly={!canEdit || busy}
         />
-        <AgentAndModel
-          custom={customSettings}
-          open={settingsOpen}
-          keepMounted={settingsOpened}
-          onOpenChange={(open) => {
-            setSettingsOpen(open);
-            if (open) setSettingsOpened(true);
-          }}
-        >
-          {settingsOpened && access.canManage && !access.owner && (
+        <AgentAndModel custom={customSettings} open={settingsOpen} onOpenChange={setSettingsOpen}>
+          {settingsOpen !== undefined && access.canManage && !access.owner && (
             <FactoryIdentityPlacement
               projectId={projectId}
               identityId={identity.id}

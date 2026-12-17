@@ -852,33 +852,37 @@ describe("ProjectSettingsDialog", () => {
   });
 
   it.each([
+    { label: "is cleared", saved: {} },
+    { label: "changes", saved: { agent_id: "ag_codex" } },
     {
-      label: "is cleared",
-      change: () => fireEvent.click(screen.getByRole("button", { name: "Clear" })),
-      saved: {},
-    },
-    {
-      label: "changes",
-      change: () => {
-        fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
-        fireEvent.click(screen.getByTestId("new-chat-landing-agent-ag_codex"));
-      },
+      label: "changes between name-derived native harnesses",
+      nameOnly: true,
       saved: { agent_id: "ag_codex" },
     },
-  ])("drops effort and hidden mode when the agent $label", async ({ change, saved }) => {
-    availableAgentsMock.mockReturnValue({ data: [claudeAgent(), codexAgent()] });
+  ])("drops effort and hidden mode when the agent $label", async ({ saved, nameOnly }) => {
+    const agents = [claudeAgent(), codexAgent()];
+    availableAgentsMock.mockReturnValue({
+      data: nameOnly ? agents.map((agent) => ({ ...agent, harness: "unknown" })) : agents,
+    });
     getProjectMock.mockResolvedValue({
       id: "p_1",
       name: "Work",
       config: { agent_id: "ag_claude", effort: "max", permission_mode: "plan" },
     });
-    renderDialog();
+    const { client } = renderDialog();
+    const identities = factoryKeys.identities("p_1");
+    client.setQueryData(identities, []);
     await waitFor(() =>
       expect(screen.getByTestId("project-settings-effort")).toHaveTextContent("Max"),
     );
-    change();
+    if (!("agent_id" in saved)) fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    else {
+      fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
+      fireEvent.click(screen.getByTestId("new-chat-landing-agent-ag_codex"));
+    }
     fireEvent.click(screen.getByTestId("project-settings-save"));
     await waitFor(() => expect(updateMock).toHaveBeenCalledWith("p_1", saved));
+    await waitFor(() => expect(client.getQueryState(identities)?.isInvalidated).toBe(true));
   });
 
   it("offers the Codex model's effort ladder and drops an effort the new model lacks", async () => {

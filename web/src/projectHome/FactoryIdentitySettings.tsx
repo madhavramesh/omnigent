@@ -442,7 +442,10 @@ function OwnerSettings({
       ? !permission.available_permission_modes.includes(displayedMode)
       : resolved && Boolean(harness) && !modes.some((option) => option.value === displayedMode));
   const modeConflict = resolved && incompatible && !explicit;
-  useEffect(() => onModeConflict?.(modeConflict), [modeConflict, onModeConflict]);
+  useEffect(() => {
+    onModeConflict?.(modeConflict);
+    return () => onModeConflict?.(false);
+  }, [modeConflict, onModeConflict]);
   const defaultAgent = agentFor(projectConfig?.agent_id || "");
   const agentOptions = [
     {

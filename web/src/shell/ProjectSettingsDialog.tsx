@@ -26,7 +26,7 @@ import { identityPermissionModes } from "@/projectHome/FactoryIdentitySettings";
 import { FactoryOptInField } from "@/projectHome/FactoryOptInField";
 import { Switch } from "@/components/ui/switch";
 import { useProjectConfig, useUpdateProjectConfig } from "@/hooks/useConversations";
-import { useAvailableAgents } from "@/hooks/useAvailableAgents";
+import { type AvailableAgent, useAvailableAgents } from "@/hooks/useAvailableAgents";
 import { useAgentModelChoices } from "@/hooks/useAgentModelChoices";
 import { useStableCallback } from "@/hooks/useStableCallback";
 import { useHosts } from "@/hooks/useHosts";
@@ -346,7 +346,7 @@ export function ProjectSettingsDialog({
       { id: projectId, name: projectName, config },
       {
         onSuccess: (project) => {
-          if (factoryEnabled && (modeEdited || config.agent_id !== stored?.agent_id)) {
+          if (modeEdited || (factoryEnabled && config.agent_id !== stored?.agent_id)) {
             void queryClient.invalidateQueries({ queryKey: factoryKeys.identities(project.id) });
           }
           // The saved settings replace the last start, even when they match the
@@ -383,10 +383,17 @@ export function ProjectSettingsDialog({
   const defaultAgent = agentList.find(
     (agent) => agent.id === (firstMode ? stored?.agent_id : savedAgentId),
   );
-  const defaultHarness =
-    stored?.harness ||
-    nativeCodingAgentForAvailableAgent(defaultAgent)?.harness ||
-    defaultAgent?.harness;
+  const harnessFor = (agent: AvailableAgent | null | undefined) =>
+    stored?.harness || nativeCodingAgentForAvailableAgent(agent)?.harness || agent?.harness;
+  const defaultHarness = harnessFor(defaultAgent);
+  function selectAgent(next: AvailableAgent | null) {
+    if ((next?.id ?? null) === agentId) return;
+    const nextHarness = harnessFor(next);
+    if (!nextHarness || nextHarness !== defaultHarness) setPermissionMode(NONE);
+    setModel(NONE);
+    setEffort(NONE);
+    setAgentId(next?.id ?? null);
+  }
   const permissionModes = identityPermissionModes(defaultHarness);
   const modeUnavailable =
     permissionMode !== NONE && !permissionModes.some(({ value }) => value === permissionMode);
@@ -625,17 +632,7 @@ export function ProjectSettingsDialog({
                 agentLabel={agentLabel}
                 hasAgents={agentList.length > 0}
                 host={warningHost}
-                onSelectAgent={(a) => {
-                  // A model default belongs to the picked harness's vocab —
-                  // don't carry an alias onto a different agent.
-                  if (a.id !== agentId) {
-                    if (!stored?.harness && a.harness !== selectedAgent?.harness)
-                      setPermissionMode(NONE);
-                    setModel(NONE);
-                    setEffort(NONE);
-                  }
-                  setAgentId(a.id);
-                }}
+                onSelectAgent={selectAgent}
                 pendingAgent={null}
                 pendingAgentId="__unused_pending_agent__"
                 onSelectPending={() => {}}
@@ -677,12 +674,7 @@ export function ProjectSettingsDialog({
                   variant="ghost"
                   size="sm"
                   className="h-auto p-0 text-muted-foreground text-sm hover:bg-transparent"
-                  onClick={() => {
-                    setAgentId(null);
-                    if (!stored?.harness) setPermissionMode(NONE);
-                    setModel(NONE);
-                    setEffort(NONE);
-                  }}
+                  onClick={() => selectAgent(null)}
                 >
                   Clear
                 </Button>

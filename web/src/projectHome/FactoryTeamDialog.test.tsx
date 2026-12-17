@@ -1162,6 +1162,23 @@ describe("a role's session settings", () => {
     expect(within(dialog).getByText("Role override · Approve for me")).toBeVisible();
   });
 
+  it("updates a new member's mode conflict while settings are folded", async () => {
+    serve({ owned: true, projectConfig: { agent_id: "ag_codex", permission_mode: "read-only" } });
+    const client = renderHome();
+    const dialog = await openTeam();
+    pick(dialog, "New team member");
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Name" }), {
+      target: { value: "Writer" },
+    });
+    await pickOption(dialog, "Agent", "Claude Code");
+    const add = within(dialog).getByRole("button", { name: "Add member" });
+    expect(add).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Agent & model/ }));
+    expect(add).toBeDisabled();
+    client.setQueryData(["project-config", PROJECT_ID], { agent_id: "ag_codex" });
+    await waitFor(() => expect(add).toBeEnabled());
+  });
+
   it("keeps session settings read-only while discovery is incomplete", async () => {
     serve({
       owned: true,
