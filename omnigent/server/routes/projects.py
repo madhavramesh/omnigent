@@ -32,6 +32,7 @@ from omnigent.factory.session_overlay import (
     validate_project_mode,
 )
 from omnigent.server.auth import AuthProvider
+from omnigent.server.launch_resolver import AUTO_HARNESS_SENTINEL
 from omnigent.server.routes._auth_helpers import require_user
 from omnigent.server.routes._session_create_validation import (
     factory_project_runtime_target,
@@ -190,7 +191,11 @@ def _check_role_defaults(
             )
         harness = project_mode_harness(config, {})
         validate_project_mode(harness, config["permission_mode"])
-        if not harness and not config.get("agent_id"):
+        if (
+            not harness
+            and config.get("harness") != AUTO_HARNESS_SENTINEL
+            and not config.get("agent_id")
+        ):
             raise OmnigentError(
                 "Choose a default harness before setting a permission mode",
                 code=ErrorCode.INVALID_INPUT,

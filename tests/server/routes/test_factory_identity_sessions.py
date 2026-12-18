@@ -4367,14 +4367,15 @@ async def test_an_identity_session_takes_no_mode_from_whoever_starts_it(
 
 
 @pytest.mark.parametrize(
-    ("form", "project_mode", "role_mode", "expected"),
+    ("form", "project_mode", "role_mode", "expected", "agent_name"),
     [
-        ("http", "ask-for-approval", None, "ask-for-approval"),
-        ("http", "ask-for-approval", "default", "approve-for-me"),
-        ("http", "default", None, None),
-        ("http", "default", "default", "approve-for-me"),
-        ("inprocess", "default", "default", "approve-for-me"),
-        ("inprocess", "invalid", None, None),
+        ("http", "ask-for-approval", None, "ask-for-approval", CODEX_NATIVE_AGENT_NAME),
+        ("http", "ask-for-approval", "default", "approve-for-me", CODEX_NATIVE_AGENT_NAME),
+        ("http", "default", None, None, CODEX_NATIVE_AGENT_NAME),
+        ("http", "default", "default", "approve-for-me", CODEX_NATIVE_AGENT_NAME),
+        ("inprocess", "default", "default", "approve-for-me", CODEX_NATIVE_AGENT_NAME),
+        ("inprocess", "invalid", None, None, CODEX_NATIVE_AGENT_NAME),
+        ("inprocess", "default", None, None, "custom-agent"),
     ],
 )
 async def test_codex_role_keeps_legacy_project_review_unless_explicit(
@@ -4385,12 +4386,12 @@ async def test_codex_role_keeps_legacy_project_review_unless_explicit(
     project_mode: str,
     role_mode: str | None,
     expected: str | None,
+    agent_name: str,
 ) -> None:
-    from omnigent.db.utils import builtin_agent_id
     from omnigent.native.permission_modes import PERMISSION_LAUNCH_ARGS
 
-    agent_id = builtin_agent_id(CODEX_NATIVE_AGENT_NAME)
-    monkeypatch.setitem(AGENT_SPECS, agent_id, (CODEX_NATIVE_AGENT_NAME, "harness: codex-native"))
+    agent_id = builtin_agent_id(agent_name)
+    monkeypatch.setitem(AGENT_SPECS, agent_id, (agent_name, "harness: codex-native"))
     client = client_for("factory")
     project_id, identity_id = await _project_with_identity(client, db_uri, factory_on=True)
     _use_role_form(client, form)
@@ -4412,9 +4413,19 @@ async def test_codex_role_keeps_legacy_project_review_unless_explicit(
         )
         assert saved.status_code == 200, saved.text
         assert saved.json()["config"]["permission_mode"] == project_mode
-    read = await client.get(f"/v1/projects/{project_id}/identities/{identity_id}", headers=HEADERS)
-    assert read.json()["saved_permission_mode"] == role_mode
+    cache = client._transport.app.state.factory.agent_cache
+    cache.load_spec(agent_id, f"{agent_id}/bundle")
+    identities = f"/v1/projects/{project_id}/identities"
+    read = await client.get(f"{identities}/{identity_id}", headers=HEADERS)
+    listing = await client.get(identities, headers=HEADERS)
+    listed = next(item for item in listing.json()["data"] if item["id"] == identity_id)
     started = await _start(client, project_id, identity_id)
+    for view in (read.json(), listed):
+        assert view["saved_permission_mode"] == role_mode
+        assert view["effective_harness"] == "codex-native"
+        assert view["effective_permission_mode"] == expected
+        if role_mode is None:
+            assert view["project_permission_mode"] == expected
     if expected is None:
         assert started.status_code == 400 and "unavailable" in started.text
         if form == "inprocess":

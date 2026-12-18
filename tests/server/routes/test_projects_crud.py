@@ -372,6 +372,7 @@ async def test_repository_config_is_stored_opaquely(
     ("stored_defaults", "saved_defaults"),
     [
         ({}, {}),
+        pytest.param({}, {"harness": "auto", "permission_mode": "plan"}, id="smart-routing"),
         ({"permission_mode": "ask-for-approval"}, {"permission_mode": "ask-for-approval"}),
         pytest.param(
             {"agent_id": "old", "permission_mode": "default"},
@@ -411,9 +412,10 @@ async def test_patch_replaces_config(
     assert body["updated_at"] is not None
     assert (await project_client.get(url)).json()["config"] == config
 
-    refused = await project_client.patch(
-        url, json={"config": {**config, "permission_mode": "invalid"}}
-    )
+    invalid = {**config, "permission_mode": "invalid"}
+    if saved_defaults.get("harness") == "auto":
+        invalid = {**config, "harness": "claude-native", "permission_mode": "read-only"}
+    refused = await project_client.patch(url, json={"config": invalid})
     assert refused.status_code == 400, refused.text
     assert (await project_client.get(url)).json()["config"] == config
 

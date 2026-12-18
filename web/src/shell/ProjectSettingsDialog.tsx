@@ -31,6 +31,7 @@ import { useAgentModelChoices } from "@/hooks/useAgentModelChoices";
 import { useStableCallback } from "@/hooks/useStableCallback";
 import { useHosts } from "@/hooks/useHosts";
 import { selectableSessionAgents } from "@/lib/agentGrouping";
+import { AUTO_HARNESS_ID } from "@/lib/agentLabels";
 import { factoryKeys } from "@/lib/factoryApi";
 import { isFeatureEnabled, sandboxOptionLabel } from "@/lib/capabilities";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
@@ -275,8 +276,8 @@ export function ProjectSettingsDialog({
     // Preserve keys owned by other dialogs and replace only this form's fields,
     // starting from what the fields were filled in with when saving that agent,
     // so an agent still resolving keeps its own model and effort (agentUnresolved).
-    let config: ProjectConfig = {
-      ...(savedAgentId === (seeded.agent_id ?? null) ? seeded : (stored ?? {})),
+    const config: ProjectConfig = {
+      ...(savedAgentId === (seeded.agent_id ?? null) ? agentDefaults : stored),
     };
     if (!placementChanged) {
       if (seeded.host_type !== undefined) config.host_type = seeded.host_type;
@@ -322,7 +323,6 @@ export function ProjectSettingsDialog({
     if (supportsEffortDefault && effortValue !== NONE) config.effort = effortValue;
     else if (!agentUnresolved) delete config.effort;
 
-    if (keepStoredLaunch) config = { ...stored };
     // An agent change can reset the mode even when the team controls are hidden.
     if (permissionMode === NONE) delete config.permission_mode;
     else config.permission_mode = permissionMode;
@@ -376,13 +376,8 @@ export function ProjectSettingsDialog({
   const harnessEntries = useMemo(() => agentList.filter(isNativeCodingAgent), [agentList]);
   const agentEntries = useMemo(() => agentList.filter((a) => !isNativeCodingAgent(a)), [agentList]);
   const selectedAgent = agentList.find((a) => a.id === agentId) ?? null;
-  // A mode-only save targets the stored launch, including when offering the first mode.
-  const keepStoredLaunch = !launchEdited && modeEdited;
-  const savedAgentId = keepStoredLaunch || launchAgentGone ? (stored?.agent_id ?? null) : agentId;
-  const firstMode = !launchEdited && permissionMode === NONE && !modeEdited;
-  const defaultAgent = agentList.find(
-    (agent) => agent.id === (firstMode ? stored?.agent_id : savedAgentId),
-  );
+  const savedAgentId = launchAgentGone ? (stored?.agent_id ?? null) : agentId;
+  const defaultAgent = agentList.find((agent) => agent.id === savedAgentId);
   const harnessFor = (agent: AvailableAgent | null | undefined) =>
     stored?.harness || nativeCodingAgentForAvailableAgent(agent)?.harness || agent?.harness;
   const defaultHarness = harnessFor(defaultAgent);
@@ -394,7 +389,10 @@ export function ProjectSettingsDialog({
     setEffort(NONE);
     setAgentId(next?.id ?? null);
   }
-  const permissionModes = identityPermissionModes(defaultHarness);
+  const permissionModes =
+    defaultHarness === AUTO_HARNESS_ID && permissionMode !== NONE
+      ? [{ value: permissionMode, label: permissionMode }]
+      : identityPermissionModes(defaultHarness);
   const modeUnavailable =
     permissionMode !== NONE && !permissionModes.some(({ value }) => value === permissionMode);
   // Older servers can apply Claude's "default" as automatic review on Codex roles.

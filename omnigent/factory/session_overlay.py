@@ -105,11 +105,8 @@ def inherited_permission_view(
         harness = project_mode_harness(config, overrides, agent_id)
         validate_project_mode(harness, mode)
     except OmnigentError:
-        return {"project_permission_mode": None, "effective_permission_mode": None}
-    view = {"project_permission_mode": mode}
-    if harness:
-        view["effective_permission_mode"] = mode
-    return view
+        return {"project_permission_mode": None}
+    return {"project_permission_mode": mode}
 
 
 def uses_sandbox_placement(overrides: Mapping[str, Any], config: Mapping[str, Any]) -> bool:

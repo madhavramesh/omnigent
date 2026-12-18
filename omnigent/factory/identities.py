@@ -66,7 +66,12 @@ from omnigent.factory.role_launch import (
     role_permission_args,
 )
 from omnigent.factory.runtime import FactoryRuntime
-from omnigent.factory.session_overlay import uses_sandbox_placement, with_project_defaults
+from omnigent.factory.session_overlay import (
+    inherited_permission_view,
+    uses_sandbox_placement,
+    validate_project_mode,
+    with_project_defaults,
+)
 from omnigent.factory.ticket_store import parse_id
 from omnigent.native.permission_modes import (
     APPROVAL_SKIPPING_PERMISSION_MODES,
@@ -331,17 +336,21 @@ class _RoleAgents:
             "effective_permission_mode": None,
             "available_permission_modes": [],
         }
+        overrides = identity.session_overrides
+        config = self.project.config
         unknown = view.copy()
         try:
-            settings = with_project_defaults(identity.session_overrides, self.project.config)
+            settings = with_project_defaults(overrides, config)
             harness, spec = self.launch(
-                identity.agent_id, identity.session_overrides, identity.name, memory_only=True
+                identity.agent_id, overrides, identity.name, memory_only=True
             )
+            if spec is None or harness is None:
+                view.update(inherited_permission_view(config, overrides, identity.agent_id))
             # A pending route or unverified executor has no permission vocabulary yet.
             if (spec is None and settings.get("harness") is not None) or (
                 spec is not None and harness is None
             ):
-                return unknown
+                return view
             view["effective_harness"] = harness
             modes = PERMISSION_LAUNCH_ARGS.get(harness or "", {})
             if spec is None and harness is None:
@@ -361,12 +370,18 @@ class _RoleAgents:
                 return view
             mode = settings.get("permission_mode")
             if mode is not None:
-                if not isinstance(mode, str):
-                    return view
+                inherited = "permission_mode" not in overrides
                 try:
+                    if inherited:
+                        validate_project_mode(harness, mode, at_launch=True)
+                        view["project_permission_mode"] = mode
+                    if not isinstance(mode, str):
+                        return view
                     args = role_create_permission_args(harness, mode)
                 except OmnigentError:
                     # Keep the resolved choices so the owner can replace a stale mode.
+                    if inherited:
+                        view["project_permission_mode"] = None
                     return view
             else:
                 mode = (
@@ -390,11 +405,11 @@ class _RoleAgents:
             )
         except OmnigentError as exc:
             _logger.info("Could not resolve permission display for role %s: %s", identity.id, exc)
-            return unknown
         except Exception:
             _logger.exception("Could not resolve permission display for role %s", identity.id)
-            return unknown
-        return view
+        else:
+            return view
+        return {**unknown, **inherited_permission_view(config, overrides, identity.agent_id)}
 
 
 def _require_level(
@@ -464,7 +479,6 @@ def identity_view(
     settings: Mapping[str, Any],
     router_id: str | None,
     *,
-    config: Mapping[str, Any],
     owner: bool,
 ) -> dict[str, Any]:
     """An identity as the API shows it; ``instructions`` are its project-specific ones.
@@ -477,8 +491,6 @@ def identity_view(
         names the protected keys that are set, so the board can show that the owner set
         them.
     """
-    from omnigent.factory.session_overlay import inherited_permission_view
-
     retired = retired_identities(settings).get(identity.id)
     owner_set = set(identity.session_overrides) & OWNER_ONLY_OVERRIDE_KEYS
     if identity.agent_id is not None:
@@ -496,7 +508,6 @@ def identity_view(
             if owner or key not in OWNER_ONLY_OVERRIDE_KEYS | {"agent_id"}
         },
         "owner_set": sorted(owner_set),
-        **inherited_permission_view(config, identity.session_overrides, identity.agent_id),
         **({"agent_id": identity.agent_id} if owner else {}),
         "active_session_id": None if retired else identity.active_session_id,
         "created_by_session_id": identity.created_by_session_id,
@@ -522,7 +533,6 @@ def _view(
             identity,
             factory_settings(project.config),
             router_identity(factory, project),
-            config=project.config,
             owner=caller.is_owner,
         ),
         "agent_is_role_copy": agent_is_role_copy(project, identity),
@@ -557,7 +567,6 @@ def list_identities(
                     item,
                     settings,
                     router_id,
-                    config=project.config,
                     owner=caller.is_owner,
                 ),
                 "agent_is_role_copy": agent_is_role_copy(project, item),

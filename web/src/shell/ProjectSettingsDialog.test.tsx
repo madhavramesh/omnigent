@@ -601,34 +601,48 @@ describe("ProjectSettingsDialog", () => {
       harness: "claude-native",
     });
 
-  it("saves only an explicitly chosen role mode and leaves cancellation local", async () => {
-    factoryEnabledMock.value = true;
-    availableAgentsMock.mockReturnValue({ data: [claudeAgent()] });
-    const config = { agent_id: "ag_claude", harness: "codex-native" };
-    writeProjectLaunchDefaults("p_1", { hostId: "h2", workspace: "/other" }, config);
-    getProjectMock.mockResolvedValue({ id: "p_1", name: "Work", config });
-    const field = "project-settings-permission-mode";
-    const first = renderDialog();
-    expect(await screen.findByTestId(field)).toHaveTextContent("Agent / harness default");
-    fireEvent.pointerDown(screen.getByTestId(field), { button: 0, pointerType: "mouse" });
-    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
-      "Agent / harness default",
-      "Read Only",
-      "Ask for approval",
-      "Approve for me",
-    ]);
-    fireEvent.click(screen.getByRole("option", { name: "Read Only" }));
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(updateMock).not.toHaveBeenCalled();
-    first.unmount();
-    renderDialog();
-    await screen.findByTestId(field);
-    await pickSelectOption(field, "Read Only");
-    fireEvent.click(screen.getByTestId("project-settings-save"));
-    await waitFor(() =>
-      expect(updateMock).toHaveBeenCalledWith("p_1", { ...config, permission_mode: "read-only" }),
-    );
-  });
+  it.each([
+    { agentId: "ag_claude", harness: "codex-native" },
+    { agentId: "ag_codex", harness: undefined },
+  ])(
+    "keeps the displayed placement on a mode-only save for $agentId",
+    async ({ agentId, harness }) => {
+      factoryEnabledMock.value = true;
+      availableAgentsMock.mockReturnValue({ data: [claudeAgent(), codexAgent()] });
+      const config = { agent_id: "ag_claude", harness, host_id: "h1", workspace: "/stored" };
+      writeProjectLaunchDefaults("p_1", { agentId, hostId: "h2", workspace: "/other" }, config);
+      getProjectMock.mockResolvedValue({ id: "p_1", name: "Work", config });
+      const field = "project-settings-permission-mode";
+      const first = renderDialog();
+      expect(await screen.findByTestId(field)).toHaveTextContent("Agent / harness default");
+      fireEvent.pointerDown(screen.getByTestId(field), { button: 0, pointerType: "mouse" });
+      expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+        "Agent / harness default",
+        "Read Only",
+        "Ask for approval",
+        "Approve for me",
+      ]);
+      fireEvent.click(screen.getByRole("option", { name: "Read Only" }));
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(updateMock).not.toHaveBeenCalled();
+      first.unmount();
+      renderDialog();
+      await screen.findByTestId(field);
+      expect(screen.getByTestId("project-settings-host")).toHaveTextContent("Desktop");
+      expect(screen.getByTestId("project-settings-workspace")).toHaveTextContent("/other");
+      await pickSelectOption(field, "Read Only");
+      fireEvent.click(screen.getByTestId("project-settings-save"));
+      await waitFor(() =>
+        expect(updateMock).toHaveBeenCalledWith("p_1", {
+          ...config,
+          agent_id: agentId,
+          host_id: "h2",
+          workspace: "/other",
+          permission_mode: "read-only",
+        }),
+      );
+    },
+  );
 
   it("offers a model default only when the default agent has a model choice", async () => {
     availableAgentsMock.mockReturnValue({ data: [pickerAgent(), claudeAgent()] });
@@ -1031,28 +1045,39 @@ describe("ProjectSettingsDialog", () => {
   it.each([
     { harness: "codex-native", stored: "plan", select: null, warning: /clear it before saving/ },
     { harness: "claude-native", stored: null, select: "Manual", warning: /automatic review/ },
+    { harness: "auto", stored: "plan", select: null, warning: null },
   ])(
-    "requires repair before saving an unsafe mode for $harness",
+    "checks saved mode compatibility for $harness",
     async ({ harness, stored, select, warning }) => {
       factoryEnabledMock.value = true;
-      const config = stored ? { harness, permission_mode: stored } : { harness };
+      availableAgentsMock.mockReturnValue({ data: [codexAgent()] });
+      const config = { agent_id: "ag_codex", harness, ...(stored && { permission_mode: stored }) };
       getProjectMock.mockResolvedValue({ id: "p_1", name: "Work", config });
       renderDialog();
       const field = "project-settings-permission-mode";
       await screen.findByTestId(field);
       if (select) await pickSelectOption(field, select);
+      if (!warning) {
+        expect(screen.getByTestId("project-settings-save")).toBeEnabled();
+        expect(screen.getByTestId(field)).toHaveTextContent(/plan/i);
+        fireEvent.click(screen.getByTestId("project-settings-save"));
+        await waitFor(() => expect(updateMock).toHaveBeenCalledWith("p_1", config));
+        return;
+      }
       expect(await screen.findByText(warning)).toBeVisible();
       expect(screen.getByTestId("project-settings-save")).toBeDisabled();
       fireEvent.submit(screen.getByTestId("project-settings-save").closest("form")!);
       expect(updateMock).not.toHaveBeenCalled();
       await pickSelectOption(field, "Agent / harness default");
       fireEvent.click(screen.getByTestId("project-settings-save"));
-      await waitFor(() => expect(updateMock).toHaveBeenCalledWith("p_1", { harness }));
+      await waitFor(() =>
+        expect(updateMock).toHaveBeenCalledWith("p_1", { agent_id: "ag_codex", harness }),
+      );
     },
   );
 
   it.each(["ag_gone", "ag_1"])(
-    "saves only the mode when the last agent is gone and the stored agent is %s",
+    "keeps the displayed placement when the last agent is gone and the stored agent is %s",
     async (agentId) => {
       factoryEnabledMock.value = true;
       const config = { agent_id: agentId, harness: "codex-native", permission_mode: "read-only" };
@@ -1078,6 +1103,8 @@ describe("ProjectSettingsDialog", () => {
       await waitFor(() =>
         expect(updateMock).toHaveBeenCalledWith("p_1", {
           ...config,
+          host_id: "h2",
+          workspace: "/other",
           permission_mode: "ask-for-approval",
         }),
       );
