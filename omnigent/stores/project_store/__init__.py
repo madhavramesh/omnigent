@@ -156,6 +156,7 @@ class ProjectStore(ABC):
         name: str | None = None,
         config: dict[str, Any] | None = None,
         expected_runtime_config: dict[str, Any] | None = None,
+        validate_config: Callable[[dict[str, Any], dict[str, Any]], None] | None = None,
     ) -> Project | None:
         """
         Update mutable fields of an owned project.
@@ -171,6 +172,8 @@ class ProjectStore(ABC):
             to leave it unchanged. An empty dict clears the stored defaults.
         :param expected_runtime_config: If set, reject the write when the locked
             row's Factory enabled state or runtime target no longer matches it.
+        :param validate_config: Check the new and stored config inside the update
+            transaction before changing the project.
         :returns: The updated :class:`Project`, or ``None`` if not found.
         :raises OmnigentError: ``ALREADY_EXISTS`` if the new name collides with
             another of the owner's projects.

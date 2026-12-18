@@ -20,6 +20,7 @@ import sqlalchemy as sa
 from fastapi import FastAPI, Request
 from sqlalchemy.exc import SQLAlchemyError
 
+from omnigent.db.utils import builtin_agent_id
 from omnigent.entities.conversation import MessageData
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.identity_store import LEAD_IDENTITY_UUID, SqlAlchemyProjectIdentityStore
@@ -952,15 +953,28 @@ async def test_role_defaults_are_independent(
 
 
 @pytest.mark.parametrize(
-    ("mode", "harness", "expected"),
+    ("mode", "harness", "agent_id", "expected"),
     [
-        ("plan", "claude-native", {"permission_mode": "plan"}),
-        (None, "claude-native", {}),
-        ("default", None, {"permission_mode": {"project": "default"}}),
+        ("plan", "claude-native", IDENTITY_AGENT_ID, {"permission_mode": "plan"}),
+        ("plan", None, IDENTITY_AGENT_ID, {"permission_mode": "plan"}),
+        (None, "claude-native", IDENTITY_AGENT_ID, {}),
+        ("default", None, IDENTITY_AGENT_ID, {"permission_mode": {"project": "default"}}),
+        (
+            "default",
+            None,
+            builtin_agent_id(CLAUDE_NATIVE_AGENT_NAME),
+            {"permission_mode": "default"},
+        ),
+        (
+            "default",
+            None,
+            builtin_agent_id(CODEX_NATIVE_AGENT_NAME),
+            {"permission_mode": {"project": "default"}},
+        ),
     ],
 )
 async def test_project_permission_mode_on_legacy_receiver(
-    mode: str | None, harness: str | None, expected: dict[str, Any]
+    mode: str | None, harness: str | None, agent_id: str, expected: dict[str, Any]
 ) -> None:
     from pydantic import ValidationError
 
@@ -979,7 +993,7 @@ async def test_project_permission_mode_on_legacy_receiver(
             )
         return httpx.Response(200, json={"session_id": "started", "joined": False})
 
-    placement = {"agent_id": IDENTITY_AGENT_ID}
+    placement = {"agent_id": agent_id}
     if harness:
         placement["harness_override"] = harness
     body = RoleSessionRequest(
@@ -994,7 +1008,7 @@ async def test_project_permission_mode_on_legacy_receiver(
     async with HttpRoleSessions(
         token="role-test-token", transport=httpx.MockTransport(legacy_receiver)
     ) as plane:
-        if mode == "default":
+        if isinstance(expected.get("permission_mode"), dict):
             with pytest.raises(OmnigentError, match="Invalid role session settings") as refused:
                 await plane.create(body)
             assert refused.value.code == ErrorCode.INVALID_INPUT

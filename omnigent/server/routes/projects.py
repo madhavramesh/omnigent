@@ -170,12 +170,20 @@ async def _shared_page(
     return [shared_project_response(project, level) for project, level in shared], cursor
 
 
-def _check_role_defaults(config: Mapping[str, Any] | None) -> None:
+def _check_role_defaults(
+    config: Mapping[str, Any] | None, previous_config: Mapping[str, Any] | None = None
+) -> None:
     if config is None:
         return
     if "auto_compact_window" in config:
         auto_compact_window_value(config["auto_compact_window"])
-    if config.get("permission_mode") is not None:
+    if config.get("permission_mode") is not None and (
+        previous_config is None
+        or any(
+            config.get(key) != previous_config.get(key)
+            for key in ("permission_mode", "agent_id", "harness")
+        )
+    ):
         harness = project_mode_harness(config, {})
         validate_project_mode(harness, config["permission_mode"])
         if not harness and not config.get("agent_id"):
@@ -386,7 +394,6 @@ def create_projects_router(
         user_id = require_user(request, auth_provider)
         await _require_private_source(request, user_id)
         expected_runtime_config: dict[str, Any] | None = None
-        _check_role_defaults(body.config)
         if body.config is not None:
             factory_enabled_for = getattr(request.app.state, "factory_enabled_for", None)
             if callable(factory_enabled_for) and factory_enabled_for(user_id):
@@ -408,6 +415,7 @@ def create_projects_router(
             "user_id": user_id,
             "name": body.name,
             "config": body.config,
+            "validate_config": _check_role_defaults,
         }
         if expected_runtime_config is not None:
             update_kwargs["expected_runtime_config"] = expected_runtime_config

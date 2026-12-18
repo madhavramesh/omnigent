@@ -846,6 +846,7 @@ class SqlAlchemyProjectStore(ProjectStore):
         name: str | None = None,
         config: dict[str, Any] | None = None,
         expected_runtime_config: dict[str, Any] | None = None,
+        validate_config: Callable[[dict[str, Any], dict[str, Any]], None] | None = None,
     ) -> Project | None:
         """Update mutable fields of an owned project.
 
@@ -871,6 +872,8 @@ class SqlAlchemyProjectStore(ProjectStore):
             if row is None or row.user_id != user_id:
                 return None
             stored_config = decode_config(row.config)
+            if client_config is not None and validate_config is not None:
+                validate_config(client_config, stored_config)
             if expected_runtime_config is not None and _runtime_config_state(
                 stored_config
             ) != _runtime_config_state(expected_runtime_config):

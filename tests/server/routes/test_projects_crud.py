@@ -368,18 +368,37 @@ async def test_repository_config_is_stored_opaquely(
     assert renamed.json()["config"] == config
 
 
-async def test_patch_replaces_config(project_client: httpx.AsyncClient) -> None:
-    """PATCH with a new config replaces the stored one and stamps updated_at."""
+@pytest.mark.parametrize("stored_mode", [None, "ask-for-approval"])
+async def test_patch_replaces_config(
+    project_client: httpx.AsyncClient,
+    project_app: FastAPI,
+    db_uri: str,
+    stored_mode: str | None,
+) -> None:
+    """PATCH replaces defaults while retaining unchanged legacy permission settings."""
+    project_app.state.factory_enabled_for = lambda _user_id: False
     created = (
         await project_client.post("/v1/projects", json={"name": "P", "config": {"host_id": "old"}})
     ).json()
-    resp = await project_client.patch(
-        f"/v1/projects/{created['id']}", json={"config": {"host_id": "new", "model": "m"}}
-    )
-    assert resp.status_code == 200
+    config = {"host_id": "new", "model": "m", "icon": "folder"}
+    if stored_mode is not None:
+        config["permission_mode"] = stored_mode
+        SqlAlchemyProjectStore(db_uri).update(
+            created["id"], user_id=None, config={"host_id": "old", "permission_mode": stored_mode}
+        )
+    url = f"/v1/projects/{created['id']}"
+    resp = await project_client.patch(url, json={"config": config})
+    assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["config"] == {"host_id": "new", "model": "m"}
+    assert body["config"] == config
     assert body["updated_at"] is not None
+    assert (await project_client.get(url)).json()["config"] == config
+
+    refused = await project_client.patch(
+        url, json={"config": {**config, "permission_mode": "invalid"}}
+    )
+    assert refused.status_code == 400, refused.text
+    assert (await project_client.get(url)).json()["config"] == config
 
 
 async def test_patch_without_config_preserves_it(project_client: httpx.AsyncClient) -> None:

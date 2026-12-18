@@ -5,7 +5,6 @@ from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 
-from omnigent.harness_aliases import canonicalize_harness
 from omnigent.stores.conversation_store import DeliveryClaim
 
 PLANE_API_VERSION = "1.2"
@@ -185,16 +184,24 @@ class RoleSessionRequest(BaseModel):
 
     @field_serializer("fields")
     def _encode_project_mode(self, fields: dict[str, Any]) -> dict[str, Any]:
+        from omnigent.factory.session_overlay import project_mode_harness
+
         encoded = dict(fields)
         inherited = encoded.pop("inherits_project_mode", False)
         mode = encoded.get("permission_mode")
         if mode is None:
             encoded.pop("permission_mode", None)
         elif inherited and mode == "default":
-            # An old receiver ignores extra fields and maps "default" to automatic
-            # review on Codex. The spec or router can still select it without a pin.
+            # Old receivers map "default" to automatic review on Codex.
+            # Built-in agents can resolve the harness without an explicit override.
             override = encoded.get("harness_override")
-            harness = canonicalize_harness(override) if isinstance(override, str) else None
+            harness = project_mode_harness(
+                {
+                    "harness": override if isinstance(override, str) else None,
+                    "agent_id": encoded.get("agent_id"),
+                },
+                {},
+            )
             if not harness or harness in ("auto", "codex-native"):
                 encoded["permission_mode"] = {"project": mode}
         return encoded
