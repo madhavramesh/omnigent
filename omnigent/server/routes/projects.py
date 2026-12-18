@@ -184,6 +184,13 @@ def _check_role_defaults(
             for key in ("permission_mode", "agent_id", "harness")
         )
     ):
+        # Older senders merge this Claude mode into Codex roles as automatic review.
+        if config["permission_mode"] == "default":
+            raise OmnigentError(
+                "Manual is unavailable as a project default because Codex roles could use "
+                "automatic review. Set the permission mode on each role instead.",
+                code=ErrorCode.INVALID_INPUT,
+            )
         harness = project_mode_harness(config, {})
         validate_project_mode(harness, config["permission_mode"])
         if not harness and not config.get("agent_id"):

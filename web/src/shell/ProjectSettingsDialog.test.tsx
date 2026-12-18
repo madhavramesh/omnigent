@@ -1028,19 +1028,28 @@ describe("ProjectSettingsDialog", () => {
     await waitFor(() => expect(updateMock).toHaveBeenCalledWith("p_1", config));
   });
 
-  it("requires repair before saving a known incompatible mode", async () => {
-    factoryEnabledMock.value = true;
-    const config = { harness: "codex-native", permission_mode: "plan" };
-    getProjectMock.mockResolvedValue({ id: "p_1", name: "Work", config });
-    renderDialog();
-    expect(await screen.findByText(/clear it before saving/)).toBeVisible();
-    expect(screen.getByTestId("project-settings-save")).toBeDisabled();
-    await pickSelectOption("project-settings-permission-mode", "Agent / harness default");
-    fireEvent.click(screen.getByTestId("project-settings-save"));
-    await waitFor(() =>
-      expect(updateMock).toHaveBeenCalledWith("p_1", { harness: "codex-native" }),
-    );
-  });
+  it.each([
+    { harness: "codex-native", stored: "plan", select: null, warning: /clear it before saving/ },
+    { harness: "claude-native", stored: null, select: "Manual", warning: /automatic review/ },
+  ])(
+    "requires repair before saving an unsafe mode for $harness",
+    async ({ harness, stored, select, warning }) => {
+      factoryEnabledMock.value = true;
+      const config = stored ? { harness, permission_mode: stored } : { harness };
+      getProjectMock.mockResolvedValue({ id: "p_1", name: "Work", config });
+      renderDialog();
+      const field = "project-settings-permission-mode";
+      await screen.findByTestId(field);
+      if (select) await pickSelectOption(field, select);
+      expect(await screen.findByText(warning)).toBeVisible();
+      expect(screen.getByTestId("project-settings-save")).toBeDisabled();
+      fireEvent.submit(screen.getByTestId("project-settings-save").closest("form")!);
+      expect(updateMock).not.toHaveBeenCalled();
+      await pickSelectOption(field, "Agent / harness default");
+      fireEvent.click(screen.getByTestId("project-settings-save"));
+      await waitFor(() => expect(updateMock).toHaveBeenCalledWith("p_1", { harness }));
+    },
+  );
 
   it.each(["ag_gone", "ag_1"])(
     "saves only the mode when the last agent is gone and the stored agent is %s",

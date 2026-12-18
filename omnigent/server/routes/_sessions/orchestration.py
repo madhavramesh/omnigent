@@ -14518,12 +14518,20 @@ async def _create_session_from_existing_agent(
     else:
         from omnigent.server.routes._session_create_validation import ProjectCreateResolution
 
+        role_project = getattr(request.state, "role_project", None)
+        # A legacy sender flattens inherited Manual and explicit role defaults alike.
+        ambiguous_default = (
+            body.permission_mode == "default"
+            and role_project is not None
+            and role_project.config.get("permission_mode") == "default"
+        )
         project_resolution = ProjectCreateResolution(
             body=body,
             project_id=role_session.project_id,
             project_identity_id=role_session.identity_id,
-            project=getattr(request.state, "role_project", None),
-            inherits_project_mode=role_session.fields.get("inherits_project_mode", False),
+            project=role_project,
+            inherits_project_mode=ambiguous_default
+            or role_session.fields.get("inherits_project_mode", False),
         )
     body = project_resolution.body
     launch_project = project_resolution.project

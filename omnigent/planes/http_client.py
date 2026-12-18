@@ -219,6 +219,7 @@ class HttpRoleSessions(_HttpPlaneClient):
     ) -> RoleSessionReply:
         if self._clock() < self._auth_retry_at:
             raise OmnigentError("Plane authentication failed", code=ErrorCode.FORBIDDEN)
+        request.validate_remote_permissions()
         if request.authority is None:
             request = request.model_copy(update={"authority": RoleSessionAuthority.capture()})
         slice_key = request.fields.get("host_id")

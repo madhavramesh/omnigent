@@ -40,7 +40,6 @@ from omnigent.native.native_coding_agents import (
 from omnigent.native.permission_modes import APPROVAL_SKIPPING_PERMISSION_MODES
 from omnigent.planes.api import (
     DELEGATED_ROLE_SESSION_PATH,
-    PLANE_API_HEADER,
     PLANE_API_VERSION,
     ROLE_SESSION_PATH,
     RoleSessionRequest,
@@ -958,7 +957,8 @@ async def test_role_defaults_are_independent(
         ("plan", "claude-native", IDENTITY_AGENT_ID, {"permission_mode": "plan"}),
         ("plan", None, IDENTITY_AGENT_ID, {"permission_mode": "plan"}),
         (None, "claude-native", IDENTITY_AGENT_ID, {}),
-        ("default", None, IDENTITY_AGENT_ID, {"permission_mode": {"project": "default"}}),
+        ("default", None, IDENTITY_AGENT_ID, None),
+        ("default", "auto", builtin_agent_id(CLAUDE_NATIVE_AGENT_NAME), None),
         ("default", None, NATIVE_PARENT_AGENT_ID, {"permission_mode": "default"}),
         (
             "default",
@@ -966,12 +966,7 @@ async def test_role_defaults_are_independent(
             builtin_agent_id(CLAUDE_NATIVE_AGENT_NAME),
             {"permission_mode": "default"},
         ),
-        (
-            "default",
-            None,
-            builtin_agent_id(CODEX_NATIVE_AGENT_NAME),
-            {"permission_mode": {"project": "default"}},
-        ),
+        ("default", None, builtin_agent_id(CODEX_NATIVE_AGENT_NAME), None),
     ],
 )
 async def test_project_permission_mode_on_legacy_receiver(
@@ -980,10 +975,8 @@ async def test_project_permission_mode_on_legacy_receiver(
     mode: str | None,
     harness: str | None,
     agent_id: str,
-    expected: dict[str, Any],
+    expected: dict[str, Any] | None,
 ) -> None:
-    from pydantic import ValidationError
-
     sent = []
     sender = None
     receiver = None
@@ -1001,14 +994,7 @@ async def test_project_permission_mode_on_legacy_receiver(
     async def legacy_receiver(request: httpx.Request) -> httpx.Response:
         fields = json.loads(request.content)["fields"]
         sent.append(fields)
-        try:
-            ProjectSessionCreateRequest(permission_mode=fields.get("permission_mode"))
-        except ValidationError:
-            return httpx.Response(
-                422,
-                headers={PLANE_API_HEADER: PLANE_API_VERSION},
-                json={"code": "invalid", "message": "Invalid role session settings"},
-            )
+        ProjectSessionCreateRequest(permission_mode=fields.get("permission_mode"))
         if receiver is not None:
             reply = await receiver.create(RoleSessionRequest.model_validate_json(request.content))
             return httpx.Response(200, json=reply.model_dump())
@@ -1034,10 +1020,12 @@ async def test_project_permission_mode_on_legacy_receiver(
             response = await _start(sender, project_id, identity_id)
             assert response.status_code == 200, response.text
             placement["labels"] = {AUTO_COMPACT_WINDOW_LABEL_KEY: "250000"}
-        elif isinstance(expected.get("permission_mode"), dict):
-            with pytest.raises(OmnigentError, match="Invalid role session settings") as refused:
+        elif expected is None:
+            with pytest.raises(OmnigentError, match="unavailable") as refused:
                 await plane.create(body)
             assert refused.value.code == ErrorCode.INVALID_INPUT
+            assert sent == []
+            return
         else:
             assert (await plane.create(body)).session_id == "started"
     assert sent == [{**placement, **expected}]
@@ -1065,7 +1053,15 @@ async def test_project_permission_mode_applies_only_to_new_inherited_starts(
     assert view["saved_permission_mode"] is None and view["effective_permission_mode"] == "auto"
     started = await _start(client, project_id, identity_id)
     assert started.status_code == 200, started.text
-    assert (await save("default")).status_code == 200
+    refused = await save("default")
+    assert refused.status_code == 400 and "automatic review" in refused.text
+    assert (await client.get(project, headers=HEADERS)).json()["config"][
+        "permission_mode"
+    ] == "auto"
+    # Existing projects can still have a Manual default.
+    SqlAlchemyProjectStore(db_uri).update(
+        project_id, user_id=ALICE, config={**config, "permission_mode": "default"}
+    )
     running = conversations.get_conversation(started.json()["session_id"])
     assert running and running.terminal_launch_args == [
         "--permission-mode",
@@ -4459,6 +4455,19 @@ async def test_codex_role_keeps_legacy_project_review_unless_explicit(
     started = await _start(client, project_id, identity_id)
     if expected is None:
         assert started.status_code == 400 and "unavailable" in started.text
+        # Older senders forward a flat string without its origin.
+        with pytest.raises(OmnigentError, match="unavailable"):
+            await client._transport.app.state.role_sessions.create(
+                RoleSessionRequest(
+                    workspace_id=0,
+                    project_id=project_id,
+                    identity_id=identity_id,
+                    start_key="legacy",
+                    user_id=ALICE,
+                    title="Reviewer",
+                    fields={"agent_id": agent_id, "permission_mode": project_mode},
+                )
+            )
         return
     assert started.status_code == 200, started.text
     session = SqlAlchemyConversationStore(db_uri).get_conversation(started.json()["session_id"])

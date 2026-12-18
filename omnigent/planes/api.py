@@ -3,8 +3,9 @@
 from datetime import date
 from typing import Any, Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
+from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.stores.conversation_store import DeliveryClaim
 
 PLANE_API_VERSION = "1.2"
@@ -183,38 +184,37 @@ class RoleSessionRequest(BaseModel):
     started_by: str | None = None
     starter_authority: RoleSessionAuthority | None = None
 
+    def validate_remote_permissions(self) -> None:
+        """Refuse ambiguous project modes before sending to a string-only receiver."""
+        from omnigent.factory.session_overlay import project_mode_harness, validate_project_mode
+
+        mode = self.fields.get("permission_mode")
+        if mode is None or not self.fields.get("inherits_project_mode"):
+            return
+        harness = self.resolved_harness or project_mode_harness(
+            {
+                "harness": self.fields.get("harness_override"),
+                "agent_id": self.fields.get("agent_id"),
+            },
+            {},
+        )
+        if not harness or harness == "auto":
+            if mode == "default":
+                raise OmnigentError(
+                    "Manual is unavailable until the role's harness is known. "
+                    "Choose Claude Code or set a compatible role permission mode.",
+                    code=ErrorCode.INVALID_INPUT,
+                )
+            harness = None
+        validate_project_mode(harness, mode)
+
     @field_serializer("fields")
     def _encode_project_mode(self, fields: dict[str, Any]) -> dict[str, Any]:
-        from omnigent.factory.session_overlay import project_mode_harness
-
         encoded = dict(fields)
-        inherited = encoded.pop("inherits_project_mode", False)
-        mode = encoded.get("permission_mode")
-        if mode is None:
+        encoded.pop("inherits_project_mode", None)
+        if encoded.get("permission_mode") is None:
             encoded.pop("permission_mode", None)
-        elif inherited and mode == "default":
-            # Old receivers map "default" to automatic review on Codex.
-            override = encoded.get("harness_override")
-            harness = self.resolved_harness or project_mode_harness(
-                {
-                    "harness": override if isinstance(override, str) else None,
-                    "agent_id": encoded.get("agent_id"),
-                },
-                {},
-            )
-            if not harness or harness in ("auto", "codex-native"):
-                encoded["permission_mode"] = {"project": mode}
         return encoded
-
-    @field_validator("fields")
-    @classmethod
-    def _decode_project_mode(cls, fields: dict[str, Any]) -> dict[str, Any]:
-        mode = fields.get("permission_mode")
-        if isinstance(mode, dict) and set(mode) == {"project"}:
-            if not isinstance(mode["project"], str):
-                raise ValueError("Invalid project permission mode")
-            return {**fields, "permission_mode": mode["project"], "inherits_project_mode": True}
-        return fields
 
 
 class RoleSessionReply(BaseModel):

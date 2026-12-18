@@ -397,7 +397,13 @@ export function ProjectSettingsDialog({
   const permissionModes = identityPermissionModes(defaultHarness);
   const modeUnavailable =
     permissionMode !== NONE && !permissionModes.some(({ value }) => value === permissionMode);
-  const modeBlocked = factoryEnabled && modeUnavailable && (!!defaultHarness || !savedAgentId);
+  // Older servers can apply Claude's "default" as automatic review on Codex roles.
+  const unsafeManual =
+    permissionMode === "default" && (modeEdited || savedAgentId !== (stored?.agent_id ?? null));
+  const modeBlocked =
+    unsafeManual || (factoryEnabled && modeUnavailable && (!!defaultHarness || !savedAgentId));
+  const showPermissionMode =
+    unsafeManual || (factoryEnabled && (permissionModes.length > 0 || permissionMode !== NONE));
   const agentLabel = selectedAgent ? selectedAgent.display_name : "No default";
   useEffect(() => {
     if (!launchAgentGone) return;
@@ -682,14 +688,16 @@ export function ProjectSettingsDialog({
             </div>
           </Field>
 
-          {factoryEnabled && (permissionModes.length > 0 || permissionMode !== NONE) && (
+          {showPermissionMode && (
             <Field
               label="Default permission mode"
               htmlFor="project-settings-permission-mode"
               hint={
-                modeBlocked
-                  ? "The saved mode is unavailable. Choose another mode or clear it before saving."
-                  : "New role sessions inherit this unless the role sets its own mode. Leave unset to use the agent or harness default."
+                unsafeManual
+                  ? "Manual is unavailable as a project default because Codex roles could use automatic review. Set the permission mode on each role instead."
+                  : modeBlocked
+                    ? "The saved mode is unavailable. Choose another mode or clear it before saving."
+                    : "New role sessions inherit this unless the role sets its own mode. Leave unset to use the agent or harness default."
               }
             >
               <Select
