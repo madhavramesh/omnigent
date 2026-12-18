@@ -17,6 +17,7 @@ import { useProjectConfig } from "@/hooks/useConversations";
 import { useAvailableAgents } from "@/hooks/useAvailableAgents";
 import type { ProjectIdentity } from "@/lib/factoryApi";
 import { selectableSessionAgents } from "@/lib/agentGrouping";
+import { AUTO_HARNESS_ID } from "@/lib/agentLabels";
 import { CLAUDE_NATIVE_PERMISSION_MODES } from "@/lib/claudePermissionMode";
 import {
   AGY_NATIVE_SKIP_MODES,
@@ -415,12 +416,14 @@ function OwnerSettings({
   const agentFor = (id: string) => agents.find((agent) => agent.id === id);
   const harnessOf = (id: string) =>
     nativeCodingAgentForAvailableAgent(agentFor(id))?.harness || agentFor(id)?.harness;
-  const effectiveHarness = (id: string) =>
-    canonicalNativeHarness(
+  const effectiveHarness = (id: string) => {
+    const selected = canonicalNativeHarness(
       (typeof overrides.harness === "string" ? overrides.harness : projectConfig?.harness) ||
         harnessOf(id) ||
         "",
     );
+    return selected === AUTO_HARNESS_ID ? "" : selected;
+  };
   const harness = permission?.effective_harness ?? effectiveHarness(agentId);
   const modes = identityPermissionModes(harness).filter(
     ({ value }) => permission?.available_permission_modes?.includes(value) ?? true,

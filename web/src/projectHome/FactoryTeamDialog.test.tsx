@@ -1124,12 +1124,18 @@ describe("a role's session settings", () => {
     });
   });
 
-  it("distinguishes an unresolved project agent from an incompatible role harness", async () => {
-    serve({ owned: true, projectConfig: { agent_id: "unknown", permission_mode: "read-only" } });
-    const dialog = renderSettings(null, {});
-    expect(await within(dialog).findByText(/Read Only .*harness unresolved/)).toBeVisible();
-    expect(within(dialog).queryByRole("alert")).toBeNull();
-  });
+  it.each([
+    ["an unresolved project agent", { agent_id: "unknown" }, {}],
+    ["Smart Routing", { harness: "codex-native" }, { harness: "auto" }],
+  ] as const)(
+    "distinguishes %s from an incompatible role harness",
+    async (_, defaults, overrides) => {
+      serve({ owned: true, projectConfig: { ...defaults, permission_mode: "read-only" } });
+      const dialog = renderSettings(null, overrides);
+      expect(await within(dialog).findByText(/Read Only .*harness unresolved/)).toBeVisible();
+      expect(within(dialog).queryByRole("alert")).toBeNull();
+    },
+  );
 
   it("resolves a native agent name before deciding whether a project mode is compatible", async () => {
     serve({

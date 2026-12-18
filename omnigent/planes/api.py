@@ -191,21 +191,19 @@ class RoleSessionRequest(BaseModel):
         mode = self.fields.get("permission_mode")
         if mode is None or not self.fields.get("inherits_project_mode"):
             return
-        harness = self.resolved_harness or project_mode_harness(
+        harness = project_mode_harness(
             {
-                "harness": self.fields.get("harness_override"),
+                "harness": self.resolved_harness or self.fields.get("harness_override"),
                 "agent_id": self.fields.get("agent_id"),
             },
             {},
         )
-        if not harness or harness == "auto":
-            if mode == "default":
-                raise OmnigentError(
-                    "Manual is unavailable until the role's harness is known. "
-                    "Choose Claude Code or set a compatible role permission mode.",
-                    code=ErrorCode.INVALID_INPUT,
-                )
-            harness = None
+        if not harness and mode == "default":
+            raise OmnigentError(
+                "Manual is unavailable until the role's harness is known. "
+                "Choose Claude Code or set a compatible role permission mode.",
+                code=ErrorCode.INVALID_INPUT,
+            )
         validate_project_mode(harness, mode)
 
     @field_serializer("fields")

@@ -20,7 +20,7 @@ from omnigent.native.permission_modes import (
     APPROVAL_SKIPPING_PERMISSION_MODES,
     PERMISSION_LAUNCH_ARGS,
 )
-from omnigent.server.launch_resolver import resolve_launch_harness
+from omnigent.server.launch_resolver import AUTO_HARNESS_SENTINEL, resolve_launch_harness
 from omnigent.stores.conversation_store import (
     AUTO_COMPACT_WINDOW_LABEL_KEY,
     AUTO_COMPACT_WINDOW_MAX,
@@ -65,7 +65,7 @@ def validate_project_mode(harness: str | None, mode: object, *, at_launch: bool 
         raise _invalid("Project permission_mode must be a string or null")
     if mode in APPROVAL_SKIPPING_PERMISSION_MODES:
         raise _invalid("A project can't use a permission mode that skips approval")
-    # An agent-only default gets its concrete harness from the spec at launch.
+    # Agent-only defaults and Smart Routing get a concrete harness at launch.
     # Empty flags could turn a manual default into a different harness's automatic reviewer.
     choices = (
         (PERMISSION_LAUNCH_ARGS.get(harness or "", {}),)
@@ -89,6 +89,8 @@ def project_mode_harness(
     selected = agent_id or config.get("agent_id")
     if not harness and isinstance(selected, str):
         harness = _BUILTIN_HARNESSES.get(selected)
+    if harness == AUTO_HARNESS_SENTINEL:
+        return None
     return resolve_launch_harness(None, harness, None)
 
 

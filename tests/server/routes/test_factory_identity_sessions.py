@@ -4531,22 +4531,47 @@ async def test_default_agent_checks_modes_until_suppressed(
 
 
 @pytest.mark.parametrize(
-    ("stored_overrides", "proposed_overrides", "expected_harness", "rejected_edit"),
+    (
+        "project_harness",
+        "stored_overrides",
+        "proposed_overrides",
+        "expected_harness",
+        "rejected_edit",
+    ),
     [
-        ({}, {"harness": "auto"}, None, None),
-        ({"harness": "auto"}, {"harness": "auto", "permission_mode": "plan"}, None, None),
-        ({}, {"cost_control": "on", "permission_mode": "plan"}, None, None),
+        (None, {}, {"harness": "auto"}, None, None),
+        ("claude-native", {}, {"harness": "auto"}, None, None),
+        ("auto", {"harness": "auto"}, {}, None, None),
+        (None, {}, {"harness": "auto", "permission_mode": "read-only"}, None, None),
+        (None, {"harness": "auto"}, {"harness": "auto", "permission_mode": "plan"}, None, None),
+        (None, {}, {"cost_control": "on", "permission_mode": "plan"}, None, None),
         (
+            None,
             {},
             {"cost_control": "on", "harness": "codex-native", "permission_mode": "read-only"},
             "codex-native",
             None,
         ),
-        ({}, {"cost_control": "on", "permission_mode": "plan"}, None, {"cost_control": "off"}),
-        ({}, {"cost_control": "on", "permission_mode": "plan"}, None, {"model": "example-model"}),
+        (
+            None,
+            {},
+            {"cost_control": "on", "permission_mode": "plan"},
+            None,
+            {"cost_control": "off"},
+        ),
+        (
+            None,
+            {},
+            {"cost_control": "on", "permission_mode": "plan"},
+            None,
+            {"model": "example-model"},
+        ),
     ],
     ids=[
         "save-smart-routing",
+        "inherit-project-mode-with-smart-routing",
+        "save-smart-routing-project-default-with-routed-role",
+        "reject-incompatible-explicit-mode-at-launch",
         "change-mode-with-smart-routing",
         "spec-auto",
         "pinned-harness",
@@ -4557,6 +4582,7 @@ async def test_default_agent_checks_modes_until_suppressed(
 async def test_smart_routing_role_settings_wait_for_a_concrete_harness(
     client_for: Any,
     db_uri: str,
+    project_harness: str | None,
     stored_overrides: dict[str, Any],
     proposed_overrides: dict[str, Any],
     expected_harness: str | None,
@@ -4582,6 +4608,17 @@ async def test_smart_routing_role_settings_wait_for_a_concrete_harness(
         agent_id=agent_id,
         session_overrides=stored_overrides,
     )
+    if project_harness:
+        config = {
+            "agent_id": PROJECT_AGENT_ID,
+            "workspace": "/work/p",
+            "harness": project_harness,
+            "permission_mode": "plan",
+        }
+        project = await client.patch(
+            f"/v1/projects/{project_id}", json={"config": config}, headers=HEADERS
+        )
+        assert project.status_code == 200, project.text
     saved = await client.patch(
         f"/v1/projects/{project_id}/identities/{identity_id}",
         json={"session_overrides": proposed_overrides},
@@ -4597,6 +4634,8 @@ async def test_smart_routing_role_settings_wait_for_a_concrete_harness(
     role = next(item for item in listing.json()["data"] if item["id"] == identity_id)
     for view in (saved.json(), role):
         assert view["saved_permission_mode"] == proposed_overrides.get("permission_mode")
+        if project_harness:
+            assert view["project_permission_mode"] == "plan"
         assert view["effective_harness"] == expected_harness
         if expected_harness is None:
             assert view["effective_permission_mode"] is None
@@ -4604,6 +4643,12 @@ async def test_smart_routing_role_settings_wait_for_a_concrete_harness(
         else:
             assert view["effective_permission_mode"] == "read-only"
             assert "read-only" in view["available_permission_modes"]
+
+    if proposed_overrides == {"harness": "auto", "permission_mode": "read-only"}:
+        # With no routing message, the first available native harness is Claude.
+        refused = await _start(client, project_id, identity_id)
+        assert refused.status_code == 400, refused.text
+        assert "permission_mode 'read-only' is not a mode of 'claude-native'" in refused.text
 
     if rejected_edit:
         rejected = await client.patch(
