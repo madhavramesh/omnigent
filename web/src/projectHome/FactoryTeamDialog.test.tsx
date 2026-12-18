@@ -1172,7 +1172,7 @@ describe("a role's session settings", () => {
     });
     await pickOption(dialog, "Agent", "Claude Code");
     const add = within(dialog).getByRole("button", { name: "Add member" });
-    expect(add).toBeDisabled();
+    await waitFor(() => expect(add).toBeDisabled());
     fireEvent.click(within(dialog).getByRole("button", { name: /^Agent & model/ }));
     expect(add).toBeDisabled();
     client.setQueryData(["project-config", PROJECT_ID], { agent_id: "ag_codex" });
