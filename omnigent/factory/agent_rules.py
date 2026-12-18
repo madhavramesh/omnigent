@@ -122,7 +122,7 @@ def spec_skips_approval(spec: AgentSpec, *, harness_override: str | None = None)
 
 def require_agent_keeps_approval(
     factory: AgentSource, agent: Agent, whose: str, *, sub_agent_name: str | None = None
-) -> None:
+) -> AgentSpec:
     """Refuse *agent*, or its sub-agent *sub_agent_name*, when either's spec opts into
     skipping approval or can't be read.
 
@@ -130,7 +130,7 @@ def require_agent_keeps_approval(
     :param sub_agent_name: The sub-agent of *agent* the session runs, if any.
     :raises OmnigentError: ``INVALID_INPUT`` in any of those cases.
     """
-    require_cached_agent_keeps_approval(
+    return require_cached_agent_keeps_approval(
         factory.agent_cache, agent, whose, sub_agent_name=sub_agent_name
     )
 

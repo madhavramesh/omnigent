@@ -959,6 +959,7 @@ async def test_role_defaults_are_independent(
         ("plan", None, IDENTITY_AGENT_ID, {"permission_mode": "plan"}),
         (None, "claude-native", IDENTITY_AGENT_ID, {}),
         ("default", None, IDENTITY_AGENT_ID, {"permission_mode": {"project": "default"}}),
+        ("default", None, NATIVE_PARENT_AGENT_ID, {"permission_mode": "default"}),
         (
             "default",
             None,
@@ -974,11 +975,28 @@ async def test_role_defaults_are_independent(
     ],
 )
 async def test_project_permission_mode_on_legacy_receiver(
-    mode: str | None, harness: str | None, agent_id: str, expected: dict[str, Any]
+    client_for: Any,
+    db_uri: str,
+    mode: str | None,
+    harness: str | None,
+    agent_id: str,
+    expected: dict[str, Any],
 ) -> None:
     from pydantic import ValidationError
 
     sent = []
+    sender = None
+    receiver = None
+    if agent_id == NATIVE_PARENT_AGENT_ID:
+        sender = client_for("factory")
+        project_id, identity_id = await _project_with_identity(sender, db_uri, factory_on=True)
+        SqlAlchemyProjectStore(db_uri).update(
+            project_id, user_id=ALICE, config={"agent_id": agent_id, "permission_mode": mode}
+        )
+        SqlAlchemyProjectIdentityStore(db_uri).update_identity(
+            project_id, identity_id, actor_user_id=ALICE, agent_id=None, session_overrides={}
+        )
+        receiver = sender._transport.app.state.role_session_create
 
     async def legacy_receiver(request: httpx.Request) -> httpx.Response:
         fields = json.loads(request.content)["fields"]
@@ -991,6 +1009,9 @@ async def test_project_permission_mode_on_legacy_receiver(
                 headers={PLANE_API_HEADER: PLANE_API_VERSION},
                 json={"code": "invalid", "message": "Invalid role session settings"},
             )
+        if receiver is not None:
+            reply = await receiver.create(RoleSessionRequest.model_validate_json(request.content))
+            return httpx.Response(200, json=reply.model_dump())
         return httpx.Response(200, json={"session_id": "started", "joined": False})
 
     placement = {"agent_id": agent_id}
@@ -1008,7 +1029,12 @@ async def test_project_permission_mode_on_legacy_receiver(
     async with HttpRoleSessions(
         token="role-test-token", transport=httpx.MockTransport(legacy_receiver)
     ) as plane:
-        if isinstance(expected.get("permission_mode"), dict):
+        if sender is not None:
+            sender._transport.app.state.role_sessions = plane
+            response = await _start(sender, project_id, identity_id)
+            assert response.status_code == 200, response.text
+            placement["labels"] = {AUTO_COMPACT_WINDOW_LABEL_KEY: "250000"}
+        elif isinstance(expected.get("permission_mode"), dict):
             with pytest.raises(OmnigentError, match="Invalid role session settings") as refused:
                 await plane.create(body)
             assert refused.value.code == ErrorCode.INVALID_INPUT

@@ -171,6 +171,7 @@ class RoleSessionRequest(BaseModel):
     user_id: str | None
     title: str
     fields: dict[str, Any] = Field(default_factory=dict)
+    resolved_harness: str | None = Field(default=None, exclude=True)
     identity_source: str | None = None
     stopped_session_id: str | None = None
     authority: RoleSessionAuthority | None = None
@@ -193,9 +194,8 @@ class RoleSessionRequest(BaseModel):
             encoded.pop("permission_mode", None)
         elif inherited and mode == "default":
             # Old receivers map "default" to automatic review on Codex.
-            # Built-in agents can resolve the harness without an explicit override.
             override = encoded.get("harness_override")
-            harness = project_mode_harness(
+            harness = self.resolved_harness or project_mode_harness(
                 {
                     "harness": override if isinstance(override, str) else None,
                     "agent_id": encoded.get("agent_id"),

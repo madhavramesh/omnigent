@@ -57,6 +57,7 @@ from omnigent.planes.api import (
 from omnigent.planes.http_client import HttpRoleSessions, _record_kept_role_session
 from omnigent.runtime import pending_elicitations
 from omnigent.server.auth import LEVEL_MANAGE, RESERVED_USER_LOCAL
+from omnigent.server.launch_resolver import resolve_launch_harness
 from omnigent.stores.conversation_store import (
     PROJECT_IDENTITY_LABEL_KEY,
     PROJECT_IDENTITY_PENDING_LABEL_KEY,
@@ -751,7 +752,7 @@ async def _start_identity_session(
             fields["agent_id"] = agent.id
         return IdentityStart(start.identity_id, fields, start.active_session_id), agent
 
-    def resolve_settings() -> tuple[IdentityStart, Agent | None] | None:
+    def resolve_settings() -> tuple[IdentityStart, Agent | None, str | None] | None:
         existing = (
             factory._sessions.get_conversation(snapshot.active_session_id)
             if factory._sessions is not None and snapshot.active_session_id is not None
@@ -766,9 +767,15 @@ async def _start_identity_session(
         ):
             return None
         settings = settings_for(snapshot)
-        if settings[1] is not None:
+        spec = (
             require_agent_keeps_approval(factory, settings[1], snapshot.name)
-        return settings
+            if settings[1] is not None
+            else None
+        )
+        harness = resolve_launch_harness(
+            settings[1], settings[0].fields.get("harness_override"), spec
+        )
+        return *settings, harness
 
     # Artifact reads can block on remote storage. Only database revalidation belongs
     # inside the start snapshot transaction, after the selected artifact has been checked.
@@ -849,6 +856,7 @@ async def _start_identity_session(
             user_id=caller.principal_id,
             title=identity.name,
             fields=fields,
+            resolved_harness=validated[2],
             identity_source=caller.source_session_id,
             stopped_session_id=expected
             if fields.get("host_type") == "managed"
