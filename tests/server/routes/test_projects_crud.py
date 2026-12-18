@@ -368,23 +368,40 @@ async def test_repository_config_is_stored_opaquely(
     assert renamed.json()["config"] == config
 
 
-@pytest.mark.parametrize("stored_mode", [None, "ask-for-approval"])
+@pytest.mark.parametrize(
+    ("stored_defaults", "saved_defaults"),
+    [
+        ({}, {}),
+        ({"permission_mode": "ask-for-approval"}, {"permission_mode": "ask-for-approval"}),
+        pytest.param(
+            {"agent_id": "old", "permission_mode": "default"},
+            {"agent_id": "new", "permission_mode": "default"},
+            id="change-agent-resend-mode-then-clear-both",
+        ),
+        pytest.param(
+            {"agent_id": "old", "permission_mode": "plan"},
+            {"permission_mode": "plan"},
+            id="clear-agent-resend-mode",
+        ),
+    ],
+)
 async def test_patch_replaces_config(
     project_client: httpx.AsyncClient,
     project_app: FastAPI,
     db_uri: str,
-    stored_mode: str | None,
+    stored_defaults: dict[str, str],
+    saved_defaults: dict[str, str],
 ) -> None:
     """PATCH replaces defaults while retaining unchanged legacy permission settings."""
     project_app.state.factory_enabled_for = lambda _user_id: False
     created = (
         await project_client.post("/v1/projects", json={"name": "P", "config": {"host_id": "old"}})
     ).json()
-    config = {"host_id": "new", "model": "m", "icon": "folder"}
-    if stored_mode is not None:
-        config["permission_mode"] = stored_mode
+    settings = {"host_id": "new", "model": "m", "icon": "folder"}
+    config = {**settings, **saved_defaults}
+    if stored_defaults:
         SqlAlchemyProjectStore(db_uri).update(
-            created["id"], user_id=None, config={"host_id": "old", "permission_mode": stored_mode}
+            created["id"], user_id=None, config={"host_id": "old", **stored_defaults}
         )
     url = f"/v1/projects/{created['id']}"
     resp = await project_client.patch(url, json={"config": config})
@@ -399,6 +416,13 @@ async def test_patch_replaces_config(
     )
     assert refused.status_code == 400, refused.text
     assert (await project_client.get(url)).json()["config"] == config
+
+    if "agent_id" in saved_defaults:
+        # New dialogs clear the agent and its mode by omitting both.
+        response = await project_client.patch(url, json={"config": settings})
+        assert response.status_code == 200, response.text
+        assert response.json()["config"] == settings
+        assert (await project_client.get(url)).json()["config"] == settings
 
 
 async def test_patch_without_config_preserves_it(project_client: httpx.AsyncClient) -> None:

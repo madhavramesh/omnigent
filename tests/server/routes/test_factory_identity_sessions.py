@@ -1086,11 +1086,14 @@ async def test_project_permission_mode_applies_only_to_new_inherited_starts(
     sent_modes = []
 
     async def record_mode(request: httpx.Request) -> None:
-        sent_modes.append(json.loads(request.content)["fields"]["permission_mode"])
+        payload = json.loads(request.content)
+        sent_modes.append(
+            (payload["fields"]["permission_mode"], payload.get("inherits_project_mode"))
+        )
 
     client._transport.app.state.role_sessions._client.event_hooks["request"].append(record_mode)
     next_start = await _start(client, project_id, identity_id)
-    assert sent_modes == ["default"]
+    assert sent_modes == [("default", True)]
     replacement = conversations.get_conversation(next_start.json()["session_id"])
     assert replacement and replacement.terminal_launch_args == ["--permission-mode", "default"]
     mismatch = {"harness": "codex-native"}
@@ -4364,17 +4367,21 @@ async def test_an_identity_session_takes_no_mode_from_whoever_starts_it(
 
 
 @pytest.mark.parametrize(
-    ("project_mode", "role_mode", "expected"),
+    ("form", "project_mode", "role_mode", "expected"),
     [
-        ("ask-for-approval", None, "ask-for-approval"),
-        ("ask-for-approval", "default", "approve-for-me"),
-        ("default", None, None),
+        ("http", "ask-for-approval", None, "ask-for-approval"),
+        ("http", "ask-for-approval", "default", "approve-for-me"),
+        ("http", "default", None, None),
+        ("http", "default", "default", "approve-for-me"),
+        ("inprocess", "default", "default", "approve-for-me"),
+        ("inprocess", "invalid", None, None),
     ],
 )
 async def test_codex_role_keeps_legacy_project_review_unless_explicit(
     client_for: Any,
     db_uri: str,
     monkeypatch: pytest.MonkeyPatch,
+    form: str,
     project_mode: str,
     role_mode: str | None,
     expected: str | None,
@@ -4386,7 +4393,7 @@ async def test_codex_role_keeps_legacy_project_review_unless_explicit(
     monkeypatch.setitem(AGENT_SPECS, agent_id, (CODEX_NATIVE_AGENT_NAME, "harness: codex-native"))
     client = client_for("factory")
     project_id, identity_id = await _project_with_identity(client, db_uri, factory_on=True)
-    _use_role_form(client, "http")
+    _use_role_form(client, form)
     SqlAlchemyProjectIdentityStore(db_uri).update_identity(
         project_id,
         identity_id,
@@ -4394,14 +4401,24 @@ async def test_codex_role_keeps_legacy_project_review_unless_explicit(
         agent_id=agent_id,
         session_overrides={"permission_mode": role_mode} if role_mode else {},
     )
+    config = {"permission_mode": project_mode}
     SqlAlchemyProjectStore(db_uri).update(
-        project_id, user_id=ALICE, config={"permission_mode": project_mode}
+        project_id, user_id=ALICE, config={"agent_id": PROJECT_AGENT_ID, **config}
     )
+    if expected is None:
+        # An older dialog can clear the agent while retaining an unusable project mode.
+        saved = await client.patch(
+            f"/v1/projects/{project_id}", json={"config": config}, headers=HEADERS
+        )
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["config"]["permission_mode"] == project_mode
     read = await client.get(f"/v1/projects/{project_id}/identities/{identity_id}", headers=HEADERS)
     assert read.json()["saved_permission_mode"] == role_mode
     started = await _start(client, project_id, identity_id)
     if expected is None:
         assert started.status_code == 400 and "unavailable" in started.text
+        if form == "inprocess":
+            return
         # Older senders forward a flat string without its origin.
         with pytest.raises(OmnigentError, match="unavailable"):
             await client._transport.app.state.role_sessions.create(

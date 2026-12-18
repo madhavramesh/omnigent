@@ -179,10 +179,7 @@ def _check_role_defaults(
         auto_compact_window_value(config["auto_compact_window"])
     if config.get("permission_mode") is not None and (
         previous_config is None
-        or any(
-            config.get(key) != previous_config.get(key)
-            for key in ("permission_mode", "agent_id", "harness")
-        )
+        or config["permission_mode"] != previous_config.get("permission_mode")
     ):
         # Older senders merge this Claude mode into Codex roles as automatic review.
         if config["permission_mode"] == "default":

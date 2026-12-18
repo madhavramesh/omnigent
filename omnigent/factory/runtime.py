@@ -1507,11 +1507,8 @@ class FactoryRuntime:
             identity.session_overrides, project.config, managed=managed
         )
         fields = identity_create_fields(launch_settings, explicit=explicit)
-        if (
-            fields.get("permission_mode") is not None
-            and "permission_mode" not in identity.session_overrides
-        ):
-            fields["inherits_project_mode"] = True
+        if fields.get("permission_mode") is not None:
+            fields["inherits_project_mode"] = "permission_mode" not in identity.session_overrides
         fields["labels"] = identity_launch_labels(launch_settings)
         agent = None
         if "agent_id" not in explicit:

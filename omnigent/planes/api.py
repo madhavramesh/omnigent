@@ -3,7 +3,7 @@
 from datetime import date
 from typing import Any, Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer
+from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field, field_serializer
 
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.stores.conversation_store import DeliveryClaim
@@ -172,6 +172,14 @@ class RoleSessionRequest(BaseModel):
     user_id: str | None
     title: str
     fields: dict[str, Any] = Field(default_factory=dict)
+    # Keep provenance outside the session create fields on the internal wire.
+    inherits_project_mode: bool | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "inherits_project_mode", AliasPath("fields", "inherits_project_mode")
+        ),
+        exclude_if=lambda value: value is None,
+    )
     resolved_harness: str | None = Field(default=None, exclude=True)
     identity_source: str | None = None
     stopped_session_id: str | None = None
@@ -189,7 +197,7 @@ class RoleSessionRequest(BaseModel):
         from omnigent.factory.session_overlay import project_mode_harness, validate_project_mode
 
         mode = self.fields.get("permission_mode")
-        if mode is None or not self.fields.get("inherits_project_mode"):
+        if mode is None or not self.inherits_project_mode:
             return
         harness = project_mode_harness(
             {
